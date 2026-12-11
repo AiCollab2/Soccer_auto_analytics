@@ -27,25 +27,28 @@ class AnnotatedVideoWriter:
 
     def __init__(
         self,
-        output_path: str | Path,
+        output_path: Optional[str | Path]  = None,
         fps: float,
         frame_size: Tuple[int, int],
         event_banner_sec: float = 2.5,
     ) -> None:
-        self.output_path = Path(output_path)
-        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        self.output_path = Path(output_path) if output_path is not None else None
         self.fps = max(1.0, float(fps))
         self.frame_size = frame_size
         self.event_banner_sec = event_banner_sec
         self._recent_events: Deque[SoccerEvent] = deque(maxlen=6)
 
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    if self.output_path is not None:
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+       fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         self._writer = cv2.VideoWriter(
             str(self.output_path), fourcc, self.fps, self.frame_size
         )
         if not self._writer.isOpened():
-            raise RuntimeError(f"Failed to open VideoWriter at {self.output_path}")
-
+            raise RuntimeError(f"Failed to open VideoWriter at {self.output_path}")    
+        else:
+            self._writer = None
+            
     def __enter__(self) -> AnnotatedVideoWriter:
         return self
 
@@ -65,10 +68,7 @@ class AnnotatedVideoWriter:
         ball_state: GameBallState,
         possession: PossessionFrame,
         new_events: List[SoccerEvent],
-    ) -> None:
-        if self._writer is None:
-            raise RuntimeError("VideoWriter is already closed")
-
+    ) -> np.ndarray:
         for evt in new_events:
             self._recent_events.append(evt)
 
@@ -173,4 +173,6 @@ class AnnotatedVideoWriter:
                 )
                 y_cursor += 30
 
-        self._writer.write(canvas)
+       if self._writer is not None:
+           self._writer.write(canvas)
+        return canvas
