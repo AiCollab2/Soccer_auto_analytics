@@ -87,6 +87,7 @@ class PlayerTracker:
         self._trajectories: Dict[int, Deque[Tuple[float, float, float]]] = {}
         self._team_votes: Dict[int, Deque[str]] = {}
         self._jersey_votes: Dict[int, Deque[Tuple[str, float]]] = {}
+        self._locked_jerseys: Dict[int, str] = {}
         self._confirmed_jerseys: Dict[int, str] = {}
 
     def _create_tracker(self) -> BYTETracker:
@@ -111,11 +112,12 @@ class PlayerTracker:
         self._trajectories.clear()
         self._team_votes.clear()
         self._jersey_votes.clear()
+        self._locked_jerseys.clear()
         self._confirmed_jerseys.clear()
 
     def has_confirmed_jersey(self, track_id: int) -> bool:
         """Return True once a track has a confirmed jersey number."""
-        return track_id in self._confirmed_jerseys
+        return track_id in self._locked_jerseys
 
     def update_jersey_number(
         self,
@@ -137,10 +139,10 @@ class PlayerTracker:
                 count_by_num[num] = count_by_num.get(num, 0) + 1
 
             best_num = max(score_by_num, key=lambda k: (score_by_num[k], count_by_num[k]))
-            if (
-                count_by_num[best_num] >= self.config.jersey_min_votes
-                or (jersey_number == best_num and confidence >= 0.78)
-            ):
+            if count_by_num[best_num] >= self.config.jersey_min_votes:
+                self._confirmed_jerseys[track_id] = best_num
+                self._locked_jerseys[track_id] = best_num
+            elif jersey_number == best_num and confidence >= 0.78:
                 self._confirmed_jerseys[track_id] = best_num
 
         return self._confirmed_jerseys.get(track_id)
