@@ -129,12 +129,12 @@ class FramePreprocessor:
             minLineLength=int(0.25 * lw),
             maxLineGap=25,
         )
-        if lines is None:
+        if lines is None or lines.size == 0:
             return pitch_mask
 
         best_line: Optional[Tuple[int, int, int, int]] = None
         best_mid_y = float("inf")
-        for seg in lines[:, 0]:
+        for seg in lines.reshape(-1, 4):
             x1, y1, x2, y2 = int(seg[0]), int(seg[1]), int(seg[2]), int(seg[3])
             dx = x2 - x1
             dy = y2 - y1
