@@ -141,6 +141,7 @@ class OutputConfig:
     match_id: str = "MATCH_001"
     output_dir: Path = PACKAGE_DIR / "results"
     save_video: bool = True
+    show_video: bool = False
     save_json: bool = True
     save_csv: bool = True
     annotated_video_name: str = "annotated_match.mp4"
