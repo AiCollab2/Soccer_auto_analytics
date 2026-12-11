@@ -30,10 +30,10 @@ class DetectionConfig:
     device: str = "cpu"
     batch_size: int = 1
     player_imgsz: int = 960
-    player_conf: float = 0.06
+    player_conf: float = 0.18
     player_iou: float = 0.45
     dedup_iou_thresh: float = 0.45
-    dedup_contain_thresh: float = 0.72
+    dedup_contain_thresh: float = 0.88
     person_class_id: int = 0
     ball_class_id: int = 32
     min_player_height_px: float = 0
@@ -45,7 +45,7 @@ class DetectionConfig:
     pitch_green_min_ratio: float = 0.12
     enable_jersey_number_detection: bool = True
     jersey_ocr_min_height_px: float = 52.0
-    jersey_ocr_min_conf: float = 0.50
+    jersey_ocr_min_conf: float = 0.55
     jersey_ocr_interval_frames: int = 3
     # Ball detector settings (ROI + tile fallback for small balls in 1080p)
     ball_conf: float = 0.09
@@ -63,18 +63,18 @@ class TrackingConfig:
     """Multi-object player and ball tracking parameters."""
 
     # ByteTrack parameters tuned for sampled (5-10 FPS) sports video
-    track_high_thresh: float = 0.18
+    track_high_thresh: float = 0.28
     track_low_thresh: float = 0.10
-    new_track_thresh: float = 0.20
+    new_track_thresh: float = 0.32
     track_buffer_sec: float = 3.0
-    match_thresh: float = 0.88
+    match_thresh: float = 0.80
     fuse_score: bool = True
     dedup_iou_thresh: float = 0.45
-    dedup_contain_thresh: float = 0.72
+    dedup_contain_thresh: float = 0.88
     max_history_frames: int = 60
     team_vote_window: int = 12
-    jersey_vote_window: int = 10
-    jersey_min_votes: int = 2
+    jersey_vote_window: int = 15
+    jersey_min_votes: int = 3
     # Ball tracker parameters
     ball_max_jump_px_per_sec: float = 1400.0
     ball_roi_expand_px_per_sec: float = 380.0
