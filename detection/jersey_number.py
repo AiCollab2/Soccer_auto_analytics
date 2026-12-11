@@ -1,0 +1,140 @@
+"""Jersey number OCR detector for tracked soccer players."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from soccer_analytics.config import DetectionConfig
+
+_PURE_DIGITS_RE = re.compile(r"^\d{1,2}$")
+_EDGE_ARTIFACT_RE = re.compile(r"^[^\d]?(\d{1,2})[^\d]?$")
+
+
+def parse_jersey_digits(text: str, score: float, min_conf: float = 0.50) -> Optional[Tuple[str, float]]:
+    """Validate an OCR token as a 1-2 digit soccer jersey number (1-99)."""
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+
+    if _PURE_DIGITS_RE.match(cleaned):
+        required_conf = min_conf
+        digits = cleaned
+    else:
+        match = _EDGE_ARTIFACT_RE.match(cleaned)
+        if not match:
+            return None
+        # Require slightly stronger confidence when stripping a 1-char edge artifact.
+        required_conf = max(min_conf, 0.55)
+        digits = match.group(1)
+
+    if score < required_conf:
+        return None
+
+    num = int(digits)
+    if num < 1 or num > 99:
+        return None
+    return str(num), float(score)
+
+
+class JerseyNumberDetector:
+    """Reads 1-2 digit jersey numbers from player torso crops using RapidOCR."""
+
+    def __init__(
+        self,
+        config: Optional[DetectionConfig] = None,
+        ocr_engine: Optional[Any] = None,
+    ) -> None:
+        self.config = config or DetectionConfig()
+        self._ocr: Optional[Any] = ocr_engine
+        self._init_attempted = ocr_engine is not None
+
+    def _ensure_engine(self) -> Optional[Any]:
+        if self._init_attempted:
+            return self._ocr
+        self._init_attempted = True
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+
+            self._ocr = RapidOCR(
+                det_thresh=0.16,
+                det_box_thresh=0.16,
+                det_unclip_ratio=2.1,
+                text_score=0.30,
+            )
+        except Exception:
+            self._ocr = None
+        return self._ocr
+
+    @staticmethod
+    def _prepare_torso_crop(
+        frame_bgr: np.ndarray, bbox_xyxy: Tuple[float, float, float, float]
+    ) -> Optional[np.ndarray]:
+        h_img, w_img = frame_bgr.shape[:2]
+        x1, y1, x2, y2 = bbox_xyxy
+        bw = x2 - x1
+        bh = y2 - y1
+        if bw < 22.0 or bh < 45.0:
+            return None
+
+        tx1 = max(0, int(round(x1 + 0.12 * bw)))
+        tx2 = min(w_img, int(round(x2 - 0.12 * bw)))
+        ty1 = max(0, int(round(y1 + 0.18 * bh)))
+        ty2 = min(h_img, int(round(y1 + 0.56 * bh)))
+        if tx2 - tx1 < 12 or ty2 - ty1 < 14:
+            return None
+
+        roi = frame_bgr[ty1:ty2, tx1:tx2]
+        up = cv2.resize(roi, (0, 0), fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
+        blur = cv2.GaussianBlur(up, (0, 0), 1.5)
+        sharp = cv2.addWeighted(up, 1.6, blur, -0.6, 0)
+        lab = cv2.cvtColor(sharp, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        l_ch = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(4, 4)).apply(l_ch)
+        enh = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+        return cv2.copyMakeBorder(enh, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
+
+    def _run_ocr(self, image_bgr: np.ndarray) -> Optional[Tuple[str, float]]:
+        engine = self._ensure_engine()
+        if engine is None:
+            return None
+        results, _ = engine(image_bgr)
+        if not results:
+            return None
+
+        best: Optional[Tuple[str, float]] = None
+        for item in results:
+            if len(item) < 3:
+                continue
+            text = str(item[1])
+            score = float(item[2])
+            parsed = parse_jersey_digits(text, score, min_conf=self.config.jersey_ocr_min_conf)
+            if parsed is not None and (best is None or parsed[1] > best[1]):
+                best = parsed
+        return best
+
+    def detect(
+        self,
+        frame_bgr: np.ndarray,
+        bbox_xyxy: Tuple[float, float, float, float],
+    ) -> Optional[Tuple[str, float]]:
+        """Detect a player's jersey number `(number_str, confidence)` from a frame crop."""
+        if not self.config.enable_jersey_number_detection:
+            return None
+        bh = bbox_xyxy[3] - bbox_xyxy[1]
+        if bh < self.config.jersey_ocr_min_height_px:
+            return None
+
+        crop = self._prepare_torso_crop(frame_bgr, bbox_xyxy)
+        if crop is None:
+            return None
+
+        res = self._run_ocr(crop)
+        if res is not None:
+            return res
+
+        # Inverted pass helps dark-on-light/low-contrast prints when normal pass misses.
+        return self._run_ocr(255 - crop)

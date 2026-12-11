@@ -1,0 +1,9 @@
+ultralytics>=8.3.0
+opencv-contrib-python>=4.10.0
+numpy>=1.26.0
+scipy>=1.11.0
+scikit-learn>=1.4.0
+lap>=0.5.12
+psutil>=5.9.0
+pytest>=8.0.0
+rapidocr-onnxruntime>=1.4.0
