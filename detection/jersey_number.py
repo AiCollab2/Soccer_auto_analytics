@@ -97,21 +97,40 @@ class JerseyNumberDetector:
         enh = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
         return cv2.copyMakeBorder(enh, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
 
-    def _run_ocr(self, image_bgr: np.ndarray) -> Optional[Tuple[str, float]]:
+    def _run_ocr(
+        self,
+        image_bgr: np.ndarray,
+        use_det: bool = True,
+        min_conf_override: Optional[float] = None,
+    ) -> Optional[Tuple[str, float]]:
         engine = self._ensure_engine()
         if engine is None:
             return None
-        results, _ = engine(image_bgr)
+        try:
+            results, _ = engine(image_bgr, use_det=use_det, use_cls=False, use_rec=True)
+        except TypeError:
+            if not use_det:
+                return None
+            results, _ = engine(image_bgr)
         if not results:
             return None
 
+        min_conf = (
+            min_conf_override
+            if min_conf_override is not None
+            else self.config.jersey_ocr_min_conf
+        )
         best: Optional[Tuple[str, float]] = None
         for item in results:
-            if len(item) < 3:
+            if len(item) >= 3:
+                text = str(item[1])
+                score = float(item[2])
+            elif len(item) == 2:
+                text = str(item[0])
+                score = float(item[1])
+            else:
                 continue
-            text = str(item[1])
-            score = float(item[2])
-            parsed = parse_jersey_digits(text, score, min_conf=self.config.jersey_ocr_min_conf)
+            parsed = parse_jersey_digits(text, score, min_conf=min_conf)
             if parsed is not None and (best is None or parsed[1] > best[1]):
                 best = parsed
         return best
@@ -132,9 +151,20 @@ class JerseyNumberDetector:
         if crop is None:
             return None
 
-        res = self._run_ocr(crop)
+        res = self._run_ocr(crop, use_det=True)
         if res is not None:
             return res
 
         # Inverted pass helps dark-on-light/low-contrast prints when normal pass misses.
-        return self._run_ocr(255 - crop)
+        inv_crop = 255 - crop
+        res = self._run_ocr(inv_crop, use_det=True)
+        if res is not None:
+            return res
+
+        # Recognition-only fallback when text detector misses small/blurry digits.
+        rec_conf = max(self.config.jersey_ocr_min_conf, 0.72)
+        res = self._run_ocr(crop, use_det=False, min_conf_override=rec_conf)
+        if res is not None:
+            return res
+        return self._run_ocr(inv_crop, use_det=False, min_conf_override=rec_conf)
+        
