@@ -11,6 +11,7 @@ import random
 import time
 from typing import Any, Dict, List, Optional
 
+import cv2
 import numpy as np
 import psutil
 
@@ -37,7 +38,8 @@ def run_pipeline(
     np.random.seed(42)
 
     out_dir = Path(cfg.output.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.output.save_video or cfg.output.save_json or cfg.output.save_csv:
+        out_dir.mkdir(parents=True, exist_ok=True)
 
     loader = IncrementalVideoLoader(video_path, cfg.video)
     meta = loader.metadata
@@ -67,9 +69,9 @@ def run_pipeline(
     video_writer: Optional[AnnotatedVideoWriter] = None
     csv_writer: Optional[StreamingTrackingCSVWriter] = None
 
-    if cfg.output.save_video:
+    if cfg.output.save_video or cfg.output.show_video:
         video_writer = AnnotatedVideoWriter(
-            output_path=video_out_path,
+            output_path=video_out_path if cfg.output.save_video else None,
             fps=meta.sample_fps,
             frame_size=(meta.width, meta.height),
         )
@@ -143,7 +145,7 @@ def run_pipeline(
             new_events = event_fusion.update(ball_state, possession, tracked_players)
 
             if video_writer is not None:
-                video_writer.write_frame(
+                canvas = video_writer.write_frame(
                     frame_bgr=packet.frame_bgr,
                     players=tracked_players,
                     tracked_ball=tracked_ball,
@@ -151,7 +153,11 @@ def run_pipeline(
                     possession=possession,
                     new_events=new_events,
                 )
-            if csv_writer is not None:
+               if cfg.output.show_video:
+                   cv2.imshow("Soccer Analytics", canvas)
+                   if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
+                       break
+           if csv_writer is not None:
                 csv_writer.write_frame(
                     frame_id=packet.frame_id,
                     timestamp=packet.timestamp,
@@ -173,6 +179,8 @@ def run_pipeline(
 
         event_fusion.flush()
     finally:
+        if cfg.output.show_video:
+            cv2.destroyAllWindows()
         loader.close()
         if video_writer is not None:
             video_writer.close()
@@ -265,7 +273,9 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Disable automatic jersey number OCR detection.",
     )
-    return parser.parse_args()
+    parser.add_argument("--show", action="store_true", help="Display annotated video live in a window while processing (press q or Esc to quit).")
+  parser.add_argument("--no-save", action="store_true", help="Skip saving all output files (MP4, JSON, CSV).")
+    eturn parser.parse_args()
 
 
 def main() -> None:
@@ -279,6 +289,11 @@ def main() -> None:
     cfg.output.match_id = args.match_id
     cfg.output.output_dir = Path(args.output_dir)
     cfg.output.save_video = not args.no_video
+    cfg.output.show_video = args.show
+    if args.no_save:
+        cfg.output.save_video = False
+        cfg.output.save_json = False
+        cfg.output.save_csv = False
     if args.no_filter_off_pitch:
         cfg.detection.filter_off_pitch = False
     if args.no_jersey_numbers:
