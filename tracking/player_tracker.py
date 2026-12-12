@@ -149,15 +149,15 @@ class PlayerTracker:
                 cands = [c for c in score_by_num if len(c) == 2 and best_num in c and (count_by_num[c] >= 2 or score_by_num[c] >= 0.72)]
                 if cands:
                     best_num = max(cands, key=lambda c: (score_by_num[c], count_by_num[c]))
-        eff_team = self._track_teams.get(track_id, team_id)
-        if eff_team != "UNKNOWN":
-            has_conflict = any(sum(c * (1.15 if len(n) == 2 and c >= 0.60 else 1.0) for n, c in self._jersey_votes.get(otid, ()) if n == onum) > score_by_num[best_num] * 1.25 for otid, onum in self._confirmed_jerseys.items() if otid != track_id and onum == best_num and self._track_teams.get(otid) == eff_team)
-            if has_conflict:
-                ranked = [c for c in sorted(score_by_num, key=lambda k: (score_by_num[k], count_by_num[k]), reverse=True) if c != best_num]
-                chosen = next((cand for cand in ranked if count_by_num[cand] >= self.config.jersey_min_votes and not any(sum(c * (1.15 if len(n) == 2 and c >= 0.60 else 1.0) for n, c in self._jersey_votes.get(otid, ()) if n == onum) > score_by_num[cand] * 1.25 for otid, onum in self._confirmed_jerseys.items() if otid != track_id and onum == cand and self._track_teams.get(otid) == eff_team)), None)
-                if chosen is None:
-                    return None
-                 best_num = chosen    
+            eff_team = self._track_teams.get(track_id, team_id)
+            if eff_team != "UNKNOWN":
+                has_conflict = any(sum(c * (1.15 if len(n) == 2 and c >= 0.60 else 1.0) for n, c in self._jersey_votes.get(otid, ()) if n == onum) > score_by_num[best_num] * 1.25 for otid, onum in self._confirmed_jerseys.items() if otid != track_id and onum == best_num and self._track_teams.get(otid) == eff_team)
+                if has_conflict:
+                    ranked = [c for c in sorted(score_by_num, key=lambda k: (score_by_num[k], count_by_num[k]), reverse=True) if c != best_num]
+                    chosen = next((cand for cand in ranked if count_by_num[cand] >= self.config.jersey_min_votes and not any(sum(c * (1.15 if len(n) == 2 and c >= 0.60 else 1.0) for n, c in self._jersey_votes.get(otid, ()) if n == onum) > score_by_num[cand] * 1.25 for otid, onum in self._confirmed_jerseys.items() if otid != track_id and onum == cand and self._track_teams.get(otid) == eff_team)), None)
+                    if chosen is None:
+                        return None
+                     best_num = chosen    
 
             if count_by_num[best_num] >= self.config.jersey_min_votes:
                 self._confirmed_jerseys[track_id] = best_num
