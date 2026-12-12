@@ -212,8 +212,8 @@ class PlayerTracker:
             vx, vy = self._update_trajectory_and_velocity(track_id, timestamp, fx, fy)
             if team_id != "UNKNOWN":
                 self._track_teams[track_id] = team_id
-        jersey = self._confirmed_jerseys.get(track_id)
-        identity = f"{team_id}_#{jersey}" if (team_id != "UNKNOWN" and jersey is not None) else None
+            jersey = self._confirmed_jerseys.get(track_id)
+            identity = f"{team_id}_#{jersey}" if (team_id != "UNKNOWN" and jersey is not None) else None
 
 
             tracked_players.append(
