@@ -88,6 +88,7 @@ class PlayerTracker:
         self._team_votes: Dict[int, Deque[str]] = {}
         self._jersey_votes: Dict[int, Deque[Tuple[str, float]]] = {}
         self._locked_jerseys: Dict[int, str] = {}
+        self._track_teams: Dict[int, str] = {}
         self._confirmed_jerseys: Dict[int, str] = {}
 
     def _create_tracker(self) -> BYTETracker:
@@ -114,6 +115,7 @@ class PlayerTracker:
         self._jersey_votes.clear()
         self._locked_jerseys.clear()
         self._confirmed_jerseys.clear()
+        self._track_teams.clear()
 
     def has_confirmed_jersey(self, track_id: int) -> bool:
         """Return True once a track has a confirmed jersey number."""
@@ -124,8 +126,11 @@ class PlayerTracker:
         track_id: int,
         jersey_number: Optional[str],
         confidence: float = 0.0,
+        team_id: str = "UNKNOWN",
     ) -> Optional[str]:
         """Record a jersey OCR observation and return the confirmed number if ready."""
+        if team_id != "UNKNOWN":
+            self._track_teams[track_id] = team_id
         if jersey_number is not None:
             votes = self._jersey_votes.setdefault(
                 track_id, deque(maxlen=self.config.jersey_vote_window)
@@ -135,10 +140,25 @@ class PlayerTracker:
             score_by_num: Dict[str, float] = {}
             count_by_num: Dict[str, int] = {}
             for num, conf in votes:
-                score_by_num[num] = score_by_num.get(num, 0.0) + conf
+                weight = conf * (1.15 if len(num) == 2 and conf >= 0.60 else 1.0)
+                score_by_num[num] = score_by_num.get(num, 0.0) + weight
                 count_by_num[num] = count_by_num.get(num, 0) + 1
 
             best_num = max(score_by_num, key=lambda k: (score_by_num[k], count_by_num[k]))
+            if len(best_num) == 1:
+                cands = [c for c in score_by_num if len(c) == 2 and best_num in c and (count_by_num[c] >= 2 or score_by_num[c] >= 0.72)]
+                if cands:
+                    best_num = max(cands, key=lambda c: (score_by_num[c], count_by_num[c]))
+        eff_team = self._track_teams.get(track_id, team_id)
+        if eff_team != "UNKNOWN":
+            has_conflict = any(sum(c * (1.15 if len(n) == 2 and c >= 0.60 else 1.0) for n, c in self._jersey_votes.get(otid, ()) if n == onum) > score_by_num[best_num] * 1.25 for otid, onum in self._confirmed_jerseys.items() if otid != track_id and onum == best_num and self._track_teams.get(otid) == eff_team)
+            if has_conflict:
+                ranked = [c for c in sorted(score_by_num, key=lambda k: (score_by_num[k], count_by_num[k]), reverse=True) if c != best_num]
+                chosen = next((cand for cand in ranked if count_by_num[cand] >= self.config.jersey_min_votes and not any(sum(c * (1.15 if len(n) == 2 and c >= 0.60 else 1.0) for n, c in self._jersey_votes.get(otid, ()) if n == onum) > score_by_num[cand] * 1.25 for otid, onum in self._confirmed_jerseys.items() if otid != track_id and onum == cand and self._track_teams.get(otid) == eff_team)), None)
+                if chosen is None:
+                    return None
+                 best_num = chosen    
+
             if count_by_num[best_num] >= self.config.jersey_min_votes:
                 self._confirmed_jerseys[track_id] = best_num
                 self._locked_jerseys[track_id] = best_num
@@ -190,6 +210,11 @@ class PlayerTracker:
 
             team_id = self._resolve_team_id(track_id, bbox, detections)
             vx, vy = self._update_trajectory_and_velocity(track_id, timestamp, fx, fy)
+            if team_id != "UNKNOWN":
+                self._track_teams[track_id] = team_id
+        jersey = self._confirmed_jerseys.get(track_id)
+        identity = f"{team_id}_#{jersey}" if (team_id != "UNKNOWN" and jersey is not None) else None
+
 
             tracked_players.append(
                 TrackedPlayer(
@@ -202,8 +227,8 @@ class PlayerTracker:
                     footpoint=(fx, fy),
                     team_id=team_id,
                     velocity_px_s=(vx, vy),
-                    player_identity=None,
-                    jersey_number=self._confirmed_jerseys.get(track_id),
+                    player_identity=identity,
+                    jersey_number=jersey,
                 )
             )
 
