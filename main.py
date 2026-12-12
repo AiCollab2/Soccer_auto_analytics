@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 import gc
 import os
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 from pathlib import Path
 import random
 import time
@@ -253,6 +254,11 @@ def parse_args() -> argparse.Namespace:
         default=640,
         help="YOLO inference input size for players (e.g. 416 or 640).",
     )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="Inference device: auto, cpu, cuda:0, or mps.",
+    )
     parser.add_argument("--start", type=float, default=0.0, help="Start timestamp in seconds.")
     parser.add_argument(
         "--max-duration",
@@ -298,6 +304,17 @@ def main() -> None:
     cfg.video.max_duration_sec = args.max_duration
     cfg.detection.model_path = Path(args.model)
     cfg.detection.player_imgsz = args.imgsz
+    if args.device == "auto":
+        import torch
+        
+        if torch.cuda.is_available():
+            cfg.detection.device = "cuda:0"
+        elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+            cfg.detection.device = "mps"
+        else:
+            cfg.detection.device = "cpu"
+    else:
+        cfg.detection.device = args.device
     cfg.output.match_id = args.match_id
     cfg.output.output_dir = Path(args.output_dir)
     cfg.output.save_video = not args.no_video
