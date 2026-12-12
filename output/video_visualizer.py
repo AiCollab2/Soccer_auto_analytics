@@ -171,7 +171,7 @@ class AnnotatedVideoWriter:
                     cv2.LINE_AA,
                 )
                 y_cursor += 30
-
-       if self._writer is not None:
+ 
+       if  self._writer is not None:
            self._writer.write(canvas)
         return canvas
