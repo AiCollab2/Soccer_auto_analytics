@@ -37,18 +37,17 @@ class AnnotatedVideoWriter:
         self.frame_size = frame_size
         self.event_banner_sec = event_banner_sec
         self._recent_events: Deque[SoccerEvent] = deque(maxlen=6)
+        
+        self._writer: Optional[cv2.VideoWriter] = None
+        if self.output_path is not None:
+            self.output_path.parent.mkdir(parents=True, exist_ok=True)
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            self._writer = cv2.VideoWriter(
+                str(self.output_path), fourcc, self.fps, self.frame_size
+            )
+            if not self._writer.isOpened():
+                raise RuntimeError(f"Failed to open VideoWriter at {self.output_path}")
 
-    if self.output_path is not None:
-        self.output_path.parent.mkdir(parents=True, exist_ok=True)
-       fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        self._writer = cv2.VideoWriter(
-            str(self.output_path), fourcc, self.fps, self.frame_size
-        )
-        if not self._writer.isOpened():
-            raise RuntimeError(f"Failed to open VideoWriter at {self.output_path}")    
-        else:
-            self._writer = None
-            
     def __enter__(self) -> AnnotatedVideoWriter:
         return self
 
