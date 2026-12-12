@@ -93,7 +93,7 @@ class PlayerTracker:
         self._jersey_votes: Dict[int, Deque[Tuple[str, float]]] = {}
         self._locked_jerseys: Dict[int, str] = {}
         self._track_teams: Dict[int, str] = {}
-       self._known_team_jerseys: Set[Tuple[str, str]] = set()
+         self._known_team_jerseys: Set[Tuple[str, str]] = set()
         self._confirmed_jerseys: Dict[int, str] = {}
 
     def _create_tracker(self):
