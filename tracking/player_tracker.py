@@ -5,10 +5,14 @@ from __future__ import annotations
 from collections import Counter, deque
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from ultralytics.trackers.byte_tracker import BYTETracker
+try:
+   from ultralytics.trackers.bot_sort import BOTSORT
+except ImportError:  # pragma: no cover - fallback for older ultralytics
+   BOTSORT = None
 from ultralytics.trackers.utils.gmc import GMC
 
 from soccer_analytics.config import TrackingConfig
@@ -89,19 +93,32 @@ class PlayerTracker:
         self._jersey_votes: Dict[int, Deque[Tuple[str, float]]] = {}
         self._locked_jerseys: Dict[int, str] = {}
         self._track_teams: Dict[int, str] = {}
+       self._known_team_jerseys: Set[Tuple[str, str]] = set()
         self._confirmed_jerseys: Dict[int, str] = {}
 
-    def _create_tracker(self) -> BYTETracker:
+    def _create_tracker(self):
         track_buffer = max(3, int(round(self.config.track_buffer_sec * self.sample_fps)))
+        gmc_method = (
+            self.config.gmc_method if self.sample_fps >= 8.0 else "none"
+        )
         args = SimpleNamespace(
             track_high_thresh=self.config.track_high_thresh,
             track_low_thresh=self.config.track_low_thresh,
             new_track_thresh=self.config.new_track_thresh,
             track_buffer=track_buffer,
             match_thresh=self.config.match_thresh,
+            gmc_method=gmc_method,
+            cmc_method=gmc_method,
             fuse_score=self.config.fuse_score,
+            proximity_thresh=self.config.proximity_thresh,
+        appearance_thresh=self.config.appearance_thresh,
+        with_reid=self.config.with_reid,
+        model=None,
         )
-        tracker = BYTETracker(args, frame_rate=max(1, int(round(self.sample_fps))))
+        frame_rate = max(1, int(round(self.sample_fps)))
+        if self.config.tracker_type.lower() == "botsort" and BOTSORT is not None:
+            return BOTSORT(args, frame_rate=frame_rate)
+        tracker = BYTETracker(args, frame_rate=frame_rate)
         # Sparse optical-flow GMC helps at >=8 FPS but degrades on large 5-FPS pan jumps.
         if self.sample_fps >= 8.0:
             tracker.gmc = GMC(method="sparseOptFlow", downscale=4)
@@ -159,9 +176,16 @@ class PlayerTracker:
                         return None
                     best_num = chosen    
 
-            if count_by_num[best_num] >= self.config.jersey_min_votes:
+            fast_reid = (
+                eff_team != "UNKNOWN"
+                and (eff_team, best_num) in self._known_team_jerseys
+                and score_by_num[best_num] >= 0.65
+            )
+            if count_by_num[best_num] >= self.config.jersey_min_votes or fast_reid:
                 self._confirmed_jerseys[track_id] = best_num
                 self._locked_jerseys[track_id] = best_num
+                if eff_team != "UNKNOWN":
+                    self._known_team_jerseys.add((eff_team, best_num))
             elif jersey_number == best_num and confidence >= 0.78:
                 self._confirmed_jerseys[track_id] = best_num
 
