@@ -28,8 +28,8 @@ class AnnotatedVideoWriter:
     def __init__(
         self,
         output_path: Optional[str | Path]  = None,
-        fps: float,
-        frame_size: Tuple[int, int],
+        fps: float = 10.0,
+        frame_size: Tuple[int, int] = (1280, 720),
         event_banner_sec: float = 2.5,
     ) -> None:
         self.output_path = Path(output_path) if output_path is not None else None
