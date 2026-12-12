@@ -8,7 +8,6 @@ from typing import List, Mapping, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 from sklearn.cluster import KMeans
-from ultralytics import YOLO
 
 from soccer_analytics.config import DetectionConfig
 from soccer_analytics.preprocessing.frame_processor import PitchContext
@@ -73,10 +72,11 @@ def is_duplicate_bbox(
 
 
 class JerseyTeamClassifier:
-    """Lightweight unsupervised two-team jersey classifier using non-turf torso colors."""
+    """Lightweight unsupervised two-team jersey classifier with EMA centroid adaptation."""
 
-    def __init__(self, warmup_samples: int = 16) -> None:
+    def __init__(self, warmup_samples: int = 16, ema_alpha: float = 0.08) -> None:
         self.warmup_samples = warmup_samples
+        self.ema_alpha = float(np.clip(ema_alpha, 0.0, 0.5))
         self._sample_buffer: List[np.ndarray] = []
         self._centers: Optional[np.ndarray] = None  # shape (2, 3) in Lab space
         self._team_labels: Tuple[str, str] = ("TEAM_A", "TEAM_B")
@@ -140,6 +140,8 @@ class JerseyTeamClassifier:
         if sep < 12.0:
             return
 
+        assigned_0: List[np.ndarray] = []
+        assigned_1: List[np.ndarray] = []
         for det, feat in zip(detections, features):
             if feat is None:
                 det.team_id = "UNKNOWN"
@@ -151,8 +153,25 @@ class JerseyTeamClassifier:
             max_d = max(d0, d1)
             if min_d > 58.0 or (max_d - min_d) < 4.0:
                 det.team_id = "UNKNOWN"
+            elif d0 <= d1:
+                det.team_id = self._team_labels[0]
+                assigned_0.append(feat)
             else:
-                det.team_id = self._team_labels[0] if d0 <= d1 else self._team_labels[1]
+                det.team_id = self._team_labels[1]
+                assigned_1.append(feat)
+
+        # Smoothly adapt team centroids with EMA (handles changing stadium lighting/shadows)
+        if self.ema_alpha > 0.0:
+            if len(assigned_0) >= 2:
+                m0 = np.median(np.vstack(assigned_0), axis=0)
+                cand0 = (1.0 - self.ema_alpha) * self._centers[0] + self.ema_alpha * m0
+                if float(np.linalg.norm(cand0 - self._centers[1])) >= 14.0:
+                    self._centers[0] = cand0
+            if len(assigned_1) >= 2:
+                m1 = np.median(np.vstack(assigned_1), axis=0)
+                cand1 = (1.0 - self.ema_alpha) * self._centers[1] + self.ema_alpha * m1
+                if float(np.linalg.norm(self._centers[0] - cand1)) >= 14.0:
+                    self._centers[1] = cand1
 
 
 _CUSTOM_PLAYER_CLASS_NAMES = {"player", "players", "goalkeeper", "gk", "footballer"}
@@ -197,22 +216,29 @@ def resolve_player_class_ids(
 
 
 class PlayerDetector:
-    """Runs YOLO player detection filtered to pitch players (COCO or custom weights)."""
+    """Optional legacy YOLO player detector (lazy-imports ultralytics only if requested)."""
 
     def __init__(
         self,
         config: Optional[DetectionConfig] = None,
-        model: Optional[YOLO] = None,
+        model: Optional[object] = None,
     ) -> None:
         self.config = config or DetectionConfig()
-        self.model = model if model is not None else YOLO(str(self.config.model_path))
+        if model is not None:
+            self.model = model
+        else:
+            from ultralytics import YOLO  # lazy import so default commercial stack has zero AGPL imports
+
+            self.model = YOLO(str(self.config.model_path))
         self.player_class_ids = resolve_player_class_ids(
             self.model.names,
             configured_ids=self.config.player_class_ids,
             fallback_id=self.config.person_class_id,
         )
         self.team_classifier = (
-            JerseyTeamClassifier() if self.config.enable_team_classification else None
+            JerseyTeamClassifier(ema_alpha=self.config.team_ema_alpha)
+            if self.config.enable_team_classification
+            else None
         )
 
     @property
@@ -224,6 +250,7 @@ class PlayerDetector:
         frame_bgr: np.ndarray,
         pitch_context: Optional[PitchContext] = None,
     ) -> List[PlayerDetection]:
+        use_half = self.config.use_fp16 and str(self.config.device).startswith("cuda")
         results = self.model.predict(
             source=frame_bgr,
             imgsz=self.config.player_imgsz,
@@ -231,6 +258,7 @@ class PlayerDetector:
             iou=self.config.player_iou,
             classes=self.player_class_ids,
             device=self.config.device,
+            half=use_half,
             batch=self.config.batch_size,
             verbose=False,
         )

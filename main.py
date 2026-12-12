@@ -1,4 +1,4 @@
-"""End-to-end CLI pipeline for soccer player tracking, possession, and event detection."""
+"""End-to-end commercial-safe CLI pipeline for soccer tracking, jersey ID, and event detection."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 import gc
 import os
+
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 from pathlib import Path
 import random
@@ -16,8 +17,17 @@ import cv2
 import numpy as np
 import psutil
 
-from soccer_analytics.config import DEFAULT_MODEL_PATH, PipelineConfig
-from soccer_analytics.detection import JerseyNumberDetector, PlayerDetector, YOLOBallDetector
+from soccer_analytics.config import (
+    DEFAULT_HF_MODEL_ID,
+    DEFAULT_MODEL_PATH,
+    PipelineConfig,
+)
+from soccer_analytics.detection import (
+    CommercialRTDETRDetector,
+    JerseyNumberDetector,
+    PlayerDetector,
+    YOLOBallDetector,
+)
 from soccer_analytics.events import EventFusionEngine
 from soccer_analytics.game_state import BallStateBuilder, PossessionEstimator
 from soccer_analytics.output import (
@@ -34,7 +44,7 @@ def run_pipeline(
     config: Optional[PipelineConfig] = None,
     progress_every: int = 50,
 ) -> Dict[str, Any]:
-    """Execute the incremental soccer analytics pipeline on a match clip."""
+    """Execute the incremental commercial-safe soccer analytics pipeline on a match clip."""
     cfg = config or PipelineConfig()
     random.seed(42)
     np.random.seed(42)
@@ -49,30 +59,58 @@ def run_pipeline(
         clip_near_touchline=cfg.detection.clip_near_touchline,
     )
 
-    # Load model once and share across player + ball detectors unless a separate ball model is set.
-    player_detector = PlayerDetector(cfg.detection)
-    share_model = (
-        cfg.detection.ball_model_path is None
-        or Path(cfg.detection.ball_model_path).resolve() == Path(cfg.detection.model_path).resolve()
-    )
-    ball_detector = YOLOBallDetector(
-        cfg.detection,
-        model=player_detector.model if share_model else None,
-    )
-    player_class_labels = [
-        f"{cid}:{player_detector.model.names[cid]}" for cid in player_detector.player_class_ids
-    ]
-    ball_class_label = f"{ball_detector.ball_class_id}:{ball_detector.model.names[ball_detector.ball_class_id]}"
-    print(
-        f"[init] device={cfg.detection.device} | model={cfg.detection.model_path.name} "
-        f"| players={player_class_labels} | ball={ball_class_label} "
-        f"| sample_fps={meta.sample_fps:.1f} | imgsz={cfg.detection.player_imgsz}",
-        flush=True,
-    )
+    backend = (cfg.detection.detector_backend or "rtdetr_v2").strip().lower()
+    rtdetr_detector: Optional[CommercialRTDETRDetector] = None
+    player_detector: Optional[PlayerDetector] = None
+    ball_detector: Optional[YOLOBallDetector] = None
+
+    if backend == "rtdetr_v2":
+        rtdetr_detector = CommercialRTDETRDetector(cfg.detection)
+        player_class_labels = [
+            f"{cid}:{rtdetr_detector.class_names[cid]}"
+            for cid in sorted(rtdetr_detector.player_class_ids)
+        ]
+        ball_class_label = (
+            f"{rtdetr_detector.ball_class_id}:"
+            f"{rtdetr_detector.class_names[rtdetr_detector.ball_class_id]}"
+        )
+        model_display = cfg.detection.hf_model_id
+        license_tag = "Apache-2.0/MIT/BSD"
+    else:
+        player_detector = PlayerDetector(cfg.detection)
+        share_model = (
+            cfg.detection.ball_model_path is None
+            or Path(cfg.detection.ball_model_path).resolve()
+            == Path(cfg.detection.model_path).resolve()
+        )
+        ball_detector = YOLOBallDetector(
+            cfg.detection,
+            model=player_detector.model if share_model else None,
+        )
+        player_class_labels = [
+            f"{cid}:{player_detector.model.names[cid]}"
+            for cid in player_detector.player_class_ids
+        ]
+        ball_class_label = (
+            f"{ball_detector.ball_class_id}:"
+            f"{ball_detector.model.names[ball_detector.ball_class_id]}"
+        )
+        model_display = cfg.detection.model_path.name
+        license_tag = "Legacy-YOLO(AGPL-3.0)"
+
     jersey_detector = (
         JerseyNumberDetector(cfg.detection)
         if cfg.detection.enable_jersey_number_detection
         else None
+    )
+    ocr_backend_label = jersey_detector.active_backend if jersey_detector is not None else "disabled"
+
+    print(
+        f"[init] backend={backend} | license={license_tag} | device={cfg.detection.device} "
+        f"| model={model_display} | ocr={ocr_backend_label} "
+        f"| players={player_class_labels} | ball={ball_class_label} "
+        f"| sample_fps={meta.sample_fps:.1f} | fp16={cfg.detection.use_fp16}",
+        flush=True,
     )
 
     player_tracker = PlayerTracker(cfg.tracking, sample_fps=meta.sample_fps)
@@ -108,6 +146,7 @@ def run_pipeline(
     ball_visible_frames = 0
     possession_counts: Counter[str] = Counter()
     camera_cuts = 0
+    max_speed_kmh = 0.0
 
     try:
         for packet in loader.iter_frames():
@@ -115,7 +154,26 @@ def run_pipeline(
                 camera_cuts += 1
 
             pitch_ctx = preprocessor.analyze(packet.frame_bgr)
-            player_dets = player_detector.detect(packet.frame_bgr, pitch_ctx)
+            hint_center, hint_radius = ball_tracker.get_search_hint(packet.timestamp)
+
+            if rtdetr_detector is not None:
+                player_dets, ball_dets = rtdetr_detector.detect_frame(
+                    packet.frame_bgr,
+                    pitch_context=pitch_ctx,
+                    search_hint_center=hint_center,
+                    search_radius_px=hint_radius,
+                )
+            else:
+                assert player_detector is not None and ball_detector is not None
+                player_dets = player_detector.detect(packet.frame_bgr, pitch_ctx)
+                ball_dets = ball_detector.detect(
+                    packet.frame_bgr,
+                    pitch_context=pitch_ctx,
+                    search_hint_center=hint_center,
+                    search_radius_px=hint_radius,
+                    sample_index=packet.sample_index,
+                )
+
             tracked_players = player_tracker.update(
                 player_dets,
                 frame_id=packet.frame_id,
@@ -124,6 +182,7 @@ def run_pipeline(
                 frame_bgr=packet.frame_bgr,
             )
 
+            # Batched GPU jersey recognition + continuous self-correcting verification
             if jersey_detector is not None and tracked_players:
                 ocr_interval = max(1, cfg.detection.jersey_ocr_interval_frames)
                 reverify_interval = max(
@@ -131,8 +190,6 @@ def run_pipeline(
                 )
                 ocr_budget = max(1, cfg.detection.jersey_ocr_max_per_frame)
                 min_h = cfg.detection.jersey_ocr_min_height_px
-                # Prioritize unassigned/unconfirmed/1-digit tracks first, then largest players;
-                # confirmed 2-digit tracks stay on periodic re-verification so wrong reads auto-correct.
                 candidates = [
                     p
                     for p in tracked_players
@@ -150,9 +207,9 @@ def run_pipeline(
                         -(p.bbox_xyxy[3] - p.bbox_xyxy[1]),
                     )
                 )
-                ocr_ran = 0
+                to_query = []
                 for player in candidates:
-                    if ocr_ran >= ocr_budget:
+                    if len(to_query) >= ocr_budget:
                         break
                     is_locked = player_tracker.has_confirmed_jersey(player.track_id)
                     is_stable_two_digit = (
@@ -163,8 +220,14 @@ def run_pipeline(
                     traj_len = len(player_tracker.get_trajectory(player.track_id))
                     check_period = reverify_interval if is_stable_two_digit else ocr_interval
                     if traj_len == 1 or ((packet.sample_index + player.track_id) % check_period == 0):
-                        ocr_ran += 1
-                        ocr_res = jersey_detector.detect(packet.frame_bgr, player.bbox_xyxy)
+                        to_query.append(player)
+
+                if to_query:
+                    batch_res = jersey_detector.detect_batch(
+                        packet.frame_bgr,
+                        [p.bbox_xyxy for p in to_query],
+                    )
+                    for player, ocr_res in zip(to_query, batch_res):
                         if ocr_res is not None:
                             num_str, num_conf = ocr_res
                             bh = player.bbox_xyxy[3] - player.bbox_xyxy[1]
@@ -179,7 +242,6 @@ def run_pipeline(
                             if new_tid != player.track_id:
                                 player.track_id = new_tid
 
-                # Sync all active players with latest confirmed / auto-corrected jersey numbers
                 for player in tracked_players:
                     latest_num = player_tracker.get_confirmed_jersey(player.track_id)
                     player.jersey_number = latest_num
@@ -189,14 +251,6 @@ def run_pipeline(
                         else None
                     )
 
-            hint_center, hint_radius = ball_tracker.get_search_hint(packet.timestamp)
-            ball_dets = ball_detector.detect(
-                packet.frame_bgr,
-                pitch_context=pitch_ctx,
-                search_hint_center=hint_center,
-                search_radius_px=hint_radius,
-                sample_index=packet.sample_index,
-            )
             tracked_ball = ball_tracker.update(
                 ball_dets,
                 frame_id=packet.frame_id,
@@ -221,11 +275,12 @@ def run_pipeline(
                     ball_state=ball_state,
                     possession=possession,
                     new_events=new_events,
+                    team_possession_pct=possession_estimator.get_team_possession_pct(),
                 )
             if cfg.output.show_video:
-                   cv2.imshow("Soccer Analytics", canvas)
-                   if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
-                       break
+                cv2.imshow("Soccer Analytics", canvas)
+                if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
+                    break
             if csv_writer is not None:
                 csv_writer.write_frame(
                     frame_id=packet.frame_id,
@@ -240,6 +295,8 @@ def run_pipeline(
             for p in tracked_players:
                 unique_track_ids.add(p.track_id)
                 track_frame_counts[p.track_id] += 1
+                if p.speed_kmh > max_speed_kmh:
+                    max_speed_kmh = p.speed_kmh
             if tracked_ball.status == "VISIBLE":
                 ball_visible_frames += 1
             possession_counts[possession.state.value] += 1
@@ -254,7 +311,8 @@ def run_pipeline(
                 print(
                     f"[progress] frames={frames_processed} | t={packet.timestamp:.1f}s "
                     f"| speed={proc_fps:.1f} fps | players={len(tracked_players)} "
-                    f"| ball={tracked_ball.status} | events={len(event_fusion.events)}",
+                    f"| ball={tracked_ball.status} | events={len(event_fusion.events)} "
+                    f"| jerseys={len(player_tracker._confirmed_jerseys)}",
                     flush=True,
                 )
 
@@ -271,9 +329,10 @@ def run_pipeline(
     all_events = event_fusion.events
     if cfg.output.save_json:
         notes: List[str] = [
-            "Events are rule-based heuristic candidates for prototype demonstration, not ground-truth match stats.",
-            "Tracking IDs are short-term visual IDs within continuous shots and do not represent persistent player identities.",
-            "Goal regions are uncalibrated image-space heuristics unless homography is supplied; goal events remain GOAL_CANDIDATE.",
+            f"Detector backend: {backend} ({license_tag}); OCR backend: {ocr_backend_label}.",
+            "Events are rule-based heuristic candidates for prototype evaluation; production MVP pairs T-DEED action spotting with calibrated pitch coordinates.",
+            "Player speeds are camera-compensated using OpenCV optical flow and assumed 1.8m average player height.",
+            "Goal regions are uncalibrated image-space heuristics unless pitch homography is supplied; goal events remain GOAL_CANDIDATE.",
         ]
         export_events_json(
             output_path=json_out_path,
@@ -287,21 +346,26 @@ def run_pipeline(
     rss_now = proc.memory_info().rss / 1048576.0
     peak_rss_mb = max(peak_rss_mb, rss_now)
 
-    del player_detector, ball_detector
+    del rtdetr_detector, player_detector, ball_detector
     gc.collect()
 
     event_counts = Counter(e.event_type for e in all_events)
     lengths = sorted(track_frame_counts.values())
     avg_track_len = round(sum(lengths) / len(lengths), 1) if lengths else 0.0
     median_track_len = float(np.median(lengths)) if lengths else 0.0
+    pct_a, pct_b = possession_estimator.get_team_possession_pct()
     return {
         "video": str(meta.path),
+        "detector_backend": backend,
+        "license": license_tag,
+        "ocr_backend": ocr_backend_label,
         "device": cfg.detection.device,
         "player_classes": player_class_labels,
         "ball_class": ball_class_label,
         "frames_processed": frames_processed,
         "sample_fps": round(meta.sample_fps, 2),
         "elapsed_sec": round(elapsed_sec, 2),
+        "throughput_fps": round(frames_processed / max(elapsed_sec, 1e-3), 2),
         "peak_rss_mb": round(peak_rss_mb, 1),
         "avg_players_per_frame": round(total_player_obs / max(frames_processed, 1), 2),
         "unique_track_ids": len(unique_track_ids),
@@ -312,6 +376,8 @@ def run_pipeline(
         "jersey_confirmed_players": len(player_tracker._confirmed_jerseys),
         "jersey_corrections": len(player_tracker.jersey_corrections),
         "team_flips": player_tracker.team_flips,
+        "max_player_speed_kmh": round(max_speed_kmh, 1),
+        "team_possession_pct": {"TEAM_A": pct_a, "TEAM_B": pct_b},
         "ball_visible_frames": ball_visible_frames,
         "ball_visibility_rate": round(ball_visible_frames / max(frames_processed, 1), 3),
         "camera_cuts": camera_cuts,
@@ -328,42 +394,58 @@ def run_pipeline(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Automated Soccer Player Tracking & Event Detection Prototype"
+        description="Commercial-Safe (Apache-2.0/MIT) Automated Soccer Tracking & Event Detection"
     )
     parser.add_argument("--video", required=True, help="Path to input soccer MP4 video.")
     parser.add_argument(
+        "--backend",
+        choices=["rtdetr_v2", "yolo"],
+        default="rtdetr_v2",
+        help="Detector backend: 'rtdetr_v2' (default, Apache-2.0 commercial-safe) or legacy 'yolo'.",
+    )
+    parser.add_argument(
+        "--hf-model",
+        default=DEFAULT_HF_MODEL_ID,
+        help="HuggingFace RT-DETRv2 model ID (default: PekingU/rtdetr_v2_r50vd, Apache-2.0).",
+    )
+    parser.add_argument(
         "--model",
         default=str(DEFAULT_MODEL_PATH),
-        help="Path to pretrained or custom YOLO .pt weights (e.g. best.pt, yolo26x.pt).",
+        help="Path to legacy YOLO .pt weights (only used when --backend yolo).",
     )
     parser.add_argument(
         "--ball-model",
         default=None,
-        help="Optional separate YOLO .pt weights for ball detection (defaults to --model).",
+        help="Optional separate legacy YOLO .pt weights for ball detection.",
+    )
+    parser.add_argument(
+        "--ocr-backend",
+        choices=["parseq", "rapidocr", "auto"],
+        default="parseq",
+        help="Jersey OCR backend (default: 'parseq' GPU Apache-2.0 with automatic fallback).",
+    )
+    parser.add_argument(
+        "--no-tiling",
+        action="store_true",
+        help="Disable pitch tiling for RT-DETRv2 (faster on CPU, lower small-ball recall).",
     )
     parser.add_argument(
         "--player-classes",
         default=None,
-        help="Optional comma-separated player class IDs (e.g. '0' or '1,2'). Auto-detected if omitted.",
+        help="Optional comma-separated player class IDs (auto-detected if omitted).",
     )
     parser.add_argument(
         "--ball-class",
         type=int,
         default=None,
-        help="Optional ball class ID (e.g. 1 for custom best.pt, 32 for COCO). Auto-detected if omitted.",
+        help="Optional ball class ID (auto-detected if omitted).",
     )
-    parser.add_argument(
-        "--progress-every",
-        type=int,
-        default=50,
-        help="Print progress every N processed frames (0 to disable).",
-    )
-    parser.add_argument("--fps", type=float, default=5.0, help="Sampling FPS (e.g. 5 or 10).")
+    parser.add_argument("--fps", type=float, default=10.0, help="Sampling FPS (e.g. 5 or 10).")
     parser.add_argument(
         "--imgsz",
         type=int,
-        default=640,
-        help="YOLO inference input size for players (e.g. 416 or 640).",
+        default=960,
+        help="Input size for legacy YOLO backend (ignored by RT-DETRv2).",
     )
     parser.add_argument(
         "--device",
@@ -383,6 +465,12 @@ def parse_args() -> argparse.Namespace:
         default=str(PipelineConfig().output.output_dir),
         help="Output directory for annotated MP4, JSON, and CSV.",
     )
+    parser.add_argument(
+        "--progress-every",
+        type=int,
+        default=50,
+        help="Print progress every N processed frames (0 to disable).",
+    )
     parser.add_argument("--no-video", action="store_true", help="Skip annotated MP4 export.")
     parser.add_argument(
         "--no-filter-off-pitch",
@@ -397,7 +485,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--show",
         action="store_true",
-        help="Display annotated video live in a window while processing (press q or Esc to quit).",
+        help="Display annotated video live in a window while processing.",
     )
     parser.add_argument(
         "--no-save",
@@ -413,7 +501,11 @@ def main() -> None:
     cfg.video.sample_fps = args.fps
     cfg.video.start_sec = args.start
     cfg.video.max_duration_sec = args.max_duration
+    cfg.detection.detector_backend = args.backend
+    cfg.detection.hf_model_id = args.hf_model
     cfg.detection.model_path = Path(args.model)
+    cfg.detection.jersey_ocr_backend = args.ocr_backend
+    cfg.detection.enable_pitch_tiling = not args.no_tiling
     if args.ball_model:
         cfg.detection.ball_model_path = Path(args.ball_model)
     if args.player_classes:
@@ -425,7 +517,7 @@ def main() -> None:
     cfg.detection.player_imgsz = args.imgsz
     if args.device == "auto":
         import torch
-        
+
         if torch.cuda.is_available():
             cfg.detection.device = "cuda:0"
         elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():

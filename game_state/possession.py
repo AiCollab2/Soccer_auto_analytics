@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from soccer_analytics.config import PossessionConfig
 from soccer_analytics.game_state.ball_state import GameBallState, PitchTransform
@@ -61,6 +61,7 @@ class PossessionEstimator:
         self._pending_count: int = 0
         self._missing_ball_frames: int = 0
         self._release_miss_count: int = 0
+        self.team_possession_frames: Dict[str, int] = {"TEAM_A": 0, "TEAM_B": 0}
 
     def reset(self) -> None:
         self._confirmed_state = PossessionState.UNKNOWN
@@ -72,16 +73,39 @@ class PossessionEstimator:
         self._missing_ball_frames = 0
         self._release_miss_count = 0
 
+    def get_team_possession_pct(self) -> Tuple[float, float]:
+        """Return cumulative `(team_a_pct, team_b_pct)` (defaults to 50/50 before first touch)."""
+        ta = self.team_possession_frames.get("TEAM_A", 0)
+        tb = self.team_possession_frames.get("TEAM_B", 0)
+        total = ta + tb
+        if total <= 0:
+            return 50.0, 50.0
+        pct_a = round(100.0 * ta / total, 1)
+        return pct_a, round(100.0 - pct_a, 1)
+
+    @staticmethod
+    def _bbox_edge_distance(
+        bx: float, by: float, bbox_xyxy: Tuple[float, float, float, float]
+    ) -> float:
+        """Min-max clamp distance from ball center to nearest edge of player bbox (0 if inside)."""
+        x1, y1, x2, y2 = bbox_xyxy
+        cx = min(max(bx, x1), x2)
+        cy = min(max(by, y1), y2)
+        return math.hypot(bx - cx, by - cy)
+
     def _compute_distance(
         self,
         ball_state: GameBallState,
         player: TrackedPlayer,
     ) -> Tuple[float, Optional[float], float]:
-        """Return `(effective_dist, dist_m, dist_px)`."""
+        """Return `(effective_dist, dist_m, dist_px)` combining footpoint and nearest bbox edge."""
         assert ball_state.position is not None
         bx, by = ball_state.position
         fx, fy = player.footpoint
-        dist_px = math.hypot(bx - fx, by - fy)
+        foot_dist_px = math.hypot(bx - fx, by - fy)
+        edge_dist_px = self._bbox_edge_distance(bx, by, player.bbox_xyxy)
+        # Nearest-edge distance catches chest/thigh/head control while footpoint handles ground passes.
+        dist_px = min(foot_dist_px, edge_dist_px)
 
         dist_m: Optional[float] = None
         if (
@@ -336,6 +360,11 @@ class PossessionEstimator:
             self._pending_count = 0
             if raw_player is not None:
                 self._confirmed_team_id = raw_player.team_id
+            if (
+                self._confirmed_state == PossessionState.PLAYER_CONTROLLED
+                and self._confirmed_team_id in self.team_possession_frames
+            ):
+                self.team_possession_frames[self._confirmed_team_id] += 1
             return PossessionFrame(
                 frame_id=ball_state.frame_id,
                 timestamp=ball_state.timestamp,
@@ -367,6 +396,12 @@ class PossessionEstimator:
             self._pending_player_id = None
             self._pending_count = 0
             self._release_miss_count = 0
+
+        if (
+            self._confirmed_state == PossessionState.PLAYER_CONTROLLED
+            and self._confirmed_team_id in self.team_possession_frames
+        ):
+            self.team_possession_frames[self._confirmed_team_id] += 1
 
         return PossessionFrame(
             frame_id=ball_state.frame_id,

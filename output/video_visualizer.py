@@ -67,6 +67,7 @@ class AnnotatedVideoWriter:
         ball_state: GameBallState,
         possession: PossessionFrame,
         new_events: List[SoccerEvent],
+        team_possession_pct: Tuple[float, float] = (50.0, 50.0),
     ) -> np.ndarray:
         for evt in new_events:
             self._recent_events.append(evt)
@@ -118,6 +119,18 @@ class AnnotatedVideoWriter:
                 1,
                 cv2.LINE_AA,
             )
+            if p.speed_kmh >= 2.0:
+                sp_txt = f"{p.speed_kmh:.1f} km/h"
+                cv2.putText(
+                    canvas,
+                    sp_txt,
+                    (max(0, x1), min(h - 6, y2 + 15)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42,
+                    (235, 245, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
 
         # 2. Draw reliable ball trajectory polyline
         if len(tracked_ball.trajectory) >= 2:
@@ -183,7 +196,40 @@ class AnnotatedVideoWriter:
                     cv2.LINE_AA,
                 )
                 y_cursor += 30
- 
+
+        # 6. Live Team Possession % Bar at bottom-center (broadcast overlay)
+        pct_a, pct_b = team_possession_pct
+        bar_w = min(440, w - 80)
+        bar_h = 22
+        bx0 = (w - bar_w) // 2
+        by0 = h - bar_h - 14
+        split_x = bx0 + int(round(bar_w * (pct_a / 100.0)))
+        cv2.rectangle(canvas, (bx0 - 2, by0 - 2), (bx0 + bar_w + 2, by0 + bar_h + 2), (18, 22, 26), -1)
+        cv2.rectangle(canvas, (bx0, by0), (split_x, by0 + bar_h), _TEAM_COLORS["TEAM_A"], -1)
+        cv2.rectangle(canvas, (split_x, by0), (bx0 + bar_w, by0 + bar_h), _TEAM_COLORS["TEAM_B"], -1)
+        cv2.putText(
+            canvas,
+            f"TEAM A {pct_a:.0f}%",
+            (bx0 + 8, by0 + 16),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (15, 18, 22),
+            1,
+            cv2.LINE_AA,
+        )
+        b_label = f"TEAM B {pct_b:.0f}%"
+        (btw, _), _ = cv2.getTextSize(b_label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
+        cv2.putText(
+            canvas,
+            b_label,
+            (bx0 + bar_w - btw - 8, by0 + 16),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (15, 18, 22),
+            1,
+            cv2.LINE_AA,
+        )
+
         if self._writer is not None:
-           self._writer.write(canvas)
+            self._writer.write(canvas)
         return canvas

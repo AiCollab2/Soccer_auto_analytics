@@ -7,7 +7,11 @@ import numpy as np
 
 from soccer_analytics.config import DetectionConfig, TrackingConfig
 from soccer_analytics.detection.ball_detection import BallDetection, resolve_ball_class_id
-from soccer_analytics.detection.jersey_number import JerseyNumberDetector, parse_jersey_digits
+from soccer_analytics.detection.jersey_number import (
+    JerseyNumberDetector,
+    decode_parseq_confidence,
+    parse_jersey_digits,
+)
 from soccer_analytics.detection.player_detection import (
     PlayerDetection,
     PlayerDetector,
@@ -327,3 +331,16 @@ def test_appearance_reid_and_jersey_relink_maintain_consistent_id() -> None:
     assert tracker._resolve_team_id(first_id, "TEAM_B") == "TEAM_A"
     assert tracker._resolve_team_id(first_id, "TEAM_B") == "TEAM_A"
     assert tracker.team_flips == 0
+
+
+def test_commercial_parseq_confidence_and_zero_ultralytics_import() -> None:
+    import sys
+    import torch
+
+    # Verify PARSeq character confidence tensor decoding excludes trailing <eos>
+    assert abs(decode_parseq_confidence(torch.tensor([0.90, 0.80, 0.99])) - 0.85) < 1e-5
+    assert abs(decode_parseq_confidence(torch.tensor([0.92])) - 0.92) < 1e-5
+    assert decode_parseq_confidence(torch.tensor([])) == 0.0
+
+    # Verify tracker works cleanly without any ultralytics module dependency
+    assert "ultralytics.trackers" not in sys.modules

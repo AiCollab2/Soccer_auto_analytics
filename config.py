@@ -1,4 +1,4 @@
-"""Centralized configuration for the soccer analytics pipeline."""
+"""Centralized configuration for the commercial-safe soccer analytics pipeline."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 PACKAGE_DIR = Path(__file__).resolve().parent
+DEFAULT_HF_MODEL_ID = "PekingU/rtdetr_v2_r50vd"
 DEFAULT_MODEL_PATH = PACKAGE_DIR / "models" / "yolo26n.pt"
 
 
@@ -14,7 +15,7 @@ DEFAULT_MODEL_PATH = PACKAGE_DIR / "models" / "yolo26n.pt"
 class VideoConfig:
     """Video reading and sampling parameters."""
 
-    sample_fps: float = 30.0
+    sample_fps: float = 10.0
     start_sec: float = 0.0
     max_duration_sec: Optional[float] = None
     camera_cut_mad_threshold: float = 38.0
@@ -23,64 +24,85 @@ class VideoConfig:
 
 @dataclass
 class DetectionConfig:
-    """Object detection parameters for players and ball."""
+    """Object detection parameters for players, ball, team, and jersey OCR."""
 
+    # Commercial Apache-2.0 default backend: "rtdetr_v2" (HuggingFace PekingU/rtdetr_v2_r50vd)
+    # Optional legacy backend: "yolo" (only if user explicitly requests a local .pt file)
+    detector_backend: str = "rtdetr_v2"
+    hf_model_id: str = DEFAULT_HF_MODEL_ID
     model_path: Path = DEFAULT_MODEL_PATH
     ball_model_path: Optional[Path] = None
     device: str = "cpu"
+    use_fp16: bool = True
     batch_size: int = 1
+    # Multi-tile inference for wide 1080p footage (full frame + overlapping pitch tiles)
+    enable_pitch_tiling: bool = True
     player_imgsz: int = 960
-    player_conf: float = 0.18
+    player_conf: float = 0.35
     player_iou: float = 0.45
     dedup_iou_thresh: float = 0.45
-    dedup_contain_thresh: float = 0.88
+    dedup_contain_thresh: float = 0.85
     person_class_id: int = 0
     player_class_ids: Optional[Tuple[int, ...]] = None
     ball_class_id: Optional[int] = None
-    min_player_height_px: float = 0
-    max_player_height_px: float = 10000
-    max_player_aspect_ratio: float = 10
+    min_player_height_px: float = 18.0
+    max_player_height_px: float = 10000.0
+    max_player_aspect_ratio: float = 3.0
     filter_off_pitch: bool = True
-    pitch_margin_px: int = 0
+    pitch_margin_px: int = 12
     clip_near_touchline: bool = True
     pitch_green_min_ratio: float = 0.12
+    # Jersey OCR (Apache-2.0 GPU PARSeq default with automatic RapidOCR fallback)
     enable_jersey_number_detection: bool = True
-    jersey_ocr_min_height_px: float = 56.0
-    jersey_ocr_min_conf: float = 0.55
-    jersey_ocr_interval_frames: int = 6
-    jersey_ocr_reverify_interval_frames: int = 24
-    jersey_ocr_max_per_frame: int = 4
+    jersey_ocr_backend: str = "parseq"  # "parseq", "rapidocr", or "auto"
+    jersey_parseq_variant: str = "parseq"  # "parseq" or "parseq_tiny"
+    jersey_ocr_min_height_px: float = 54.0
+    jersey_ocr_min_conf: float = 0.62
+    jersey_ocr_interval_frames: int = 5
+    jersey_ocr_reverify_interval_frames: int = 20
+    jersey_ocr_max_per_frame: int = 8
     jersey_ocr_multipass: bool = False
-    jersey_ocr_min_sharpness: float = 18.0
-    # Ball detector settings (ROI + tile fallback for small balls in 1080p)
-    ball_conf: float = 0.09
+    jersey_ocr_min_sharpness: float = 14.0
+    # Ball detector settings
+    ball_conf: float = 0.22
     ball_roi_imgsz: int = 640
     ball_roi_size_px: int = 560
     ball_tile_scan_interval: int = 1
-    ball_min_size_px: float = 4.0
-    ball_max_size_px: float = 48.0
+    ball_min_size_px: float = 5.0
+    ball_max_size_px: float = 52.0
     ball_max_aspect_ratio: float = 2.0
+    # Team classification (EMA-smoothed Lab K-Means)
     enable_team_classification: bool = True
+    team_ema_alpha: float = 0.08
 
 
 @dataclass
 class TrackingConfig:
-    """Multi-object player and ball tracking parameters."""
+    """Standalone commercial multi-object player & ball tracking parameters."""
 
-    # BoT-SORT / ByteTrack parameters tuned for broadcast sports video
-    track_high_thresh: float = 0.25
-    track_low_thresh: float = 0.10
-    new_track_thresh: float = 0.30
+    # Deep-EIoU / ByteTrack two-stage thresholds
+    track_high_thresh: float = 0.30
+    track_low_thresh: float = 0.12
+    new_track_thresh: float = 0.35
     track_buffer_sec: float = 6.0
     match_thresh: float = 0.85
+    eiou_expand_ratio: float = 0.25
     fuse_score: bool = True
     dedup_iou_thresh: float = 0.45
-    dedup_contain_thresh: float = 0.88
-    tracker_type: str = "botsort"
+    dedup_contain_thresh: float = 0.85
+    # Standalone OpenCV camera motion compensation ("Virtual Tripod")
+    enable_camera_compensation: bool = True
+    assumed_player_height_m: float = 1.80
+    speed_window_frames: int = 8
+    speed_ema_alpha: float = 0.25
+    speed_deadband_kmh: float = 1.2
+    speed_max_kmh: float = 38.0
+    # Kept for backward-compatible config inspection
+    tracker_type: str = "deep_eiou"
     gmc_method: str = "sparseOptFlow"
     proximity_thresh: float = 0.50
     appearance_thresh: float = 0.25
-    with_reid: bool = False
+    with_reid: bool = True
     max_history_frames: int = 60
     team_vote_window: int = 60
     jersey_vote_window: int = 30
@@ -88,14 +110,15 @@ class TrackingConfig:
     jersey_autocorrect_margin: float = 1.15
     # Lightweight appearance + jersey Re-ID gallery across occlusions/pans
     enable_appearance_reid: bool = True
-    reid_max_lost_sec: float = 8.0
-    reid_min_similarity: float = 0.72
-    reid_max_speed_px_s: float = 320.0
-    # Ball tracker parameters
-    ball_max_jump_px_per_sec: float = 1400.0
+    reid_max_lost_sec: float = 10.0
+    reid_min_similarity: float = 0.70
+    reid_max_speed_px_s: float = 360.0
+    # Ball tracker parameters (with short-gap occlusion interpolation)
+    ball_max_jump_px_per_sec: float = 1500.0
     ball_roi_expand_px_per_sec: float = 380.0
-    ball_max_lost_sec_for_roi: float = 1.2
-    ball_trajectory_history: int = 20
+    ball_max_lost_sec_for_roi: float = 1.5
+    ball_max_interp_frames: int = 4
+    ball_trajectory_history: int = 24
 
 
 @dataclass
@@ -103,6 +126,7 @@ class PossessionConfig:
     """Ball possession estimation thresholds and hysteresis."""
 
     control_radius_px: float = 55.0
+    bbox_edge_control_px: float = 42.0
     release_radius_px: float = 78.0
     contested_radius_px: float = 65.0
     contested_min_opponents: int = 2

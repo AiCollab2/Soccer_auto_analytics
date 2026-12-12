@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import List, Mapping, Optional, Tuple
 
 import numpy as np
-from ultralytics import YOLO
 
 from soccer_analytics.config import DetectionConfig
 from soccer_analytics.preprocessing.frame_processor import PitchContext
@@ -86,12 +85,14 @@ class YOLOBallDetector(BaseBallDetector):
     def __init__(
         self,
         config: Optional[DetectionConfig] = None,
-        model: Optional[YOLO] = None,
+        model: Optional[object] = None,
     ) -> None:
         self.config = config or DetectionConfig()
         if model is not None:
             self.model = model
         else:
+            from ultralytics import YOLO  # lazy import only when legacy YOLO backend is explicitly chosen
+
             weights = self.config.ball_model_path or self.config.model_path
             self.model = YOLO(str(weights))
 
@@ -164,6 +165,7 @@ class YOLOBallDetector(BaseBallDetector):
         pitch_context: Optional[PitchContext],
         source: str,
     ) -> List[BallDetection]:
+        use_half = self.config.use_fp16 and str(self.config.device).startswith("cuda")
         results = self.model.predict(
             source=crop_bgr,
             imgsz=self.config.ball_roi_imgsz,
@@ -171,6 +173,7 @@ class YOLOBallDetector(BaseBallDetector):
             iou=0.45,
             classes=[self.ball_class_id],
             device=self.config.device,
+            half=use_half,
             batch=self.config.batch_size,
             verbose=False,
         )
