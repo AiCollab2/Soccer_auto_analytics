@@ -111,9 +111,9 @@ class PlayerTracker:
             cmc_method=gmc_method,
             fuse_score=self.config.fuse_score,
             proximity_thresh=self.config.proximity_thresh,
-        appearance_thresh=self.config.appearance_thresh,
-        with_reid=self.config.with_reid,
-        model=None,
+            appearance_thresh=self.config.appearance_thresh,
+            with_reid=self.config.with_reid,
+            model=None,
         )
         frame_rate = max(1, int(round(self.sample_fps)))
         if self.config.tracker_type.lower() == "botsort" and BOTSORT is not None:
