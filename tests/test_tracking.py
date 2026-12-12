@@ -6,9 +6,13 @@ import cv2
 import numpy as np
 
 from soccer_analytics.config import DetectionConfig, TrackingConfig
-from soccer_analytics.detection.ball_detection import BallDetection
+from soccer_analytics.detection.ball_detection import BallDetection, resolve_ball_class_id
 from soccer_analytics.detection.jersey_number import JerseyNumberDetector, parse_jersey_digits
-from soccer_analytics.detection.player_detection import PlayerDetection, PlayerDetector
+from soccer_analytics.detection.player_detection import (
+    PlayerDetection,
+    PlayerDetector,
+    resolve_player_class_ids,
+)
 from soccer_analytics.preprocessing.frame_processor import FramePreprocessor
 from soccer_analytics.tracking.ball_tracker import BallTracker
 from soccer_analytics.tracking.player_tracker import PlayerTracker
@@ -202,3 +206,21 @@ def test_jersey_number_parsing_and_temporal_voting() -> None:
     assert tracker.update_jersey_number(7, "10", 0.68) == "10"
     assert tracker.has_confirmed_jersey(7)
     assert tracker.update_jersey_number(9, "88", 0.82) == "88"
+
+
+def test_auto_class_id_resolution_for_coco_custom_and_roboflow_models() -> None:
+    coco_names = {0: "person", 32: "sports ball"}
+    assert resolve_player_class_ids(coco_names) == [0]
+    assert resolve_ball_class_id(coco_names) == 32
+
+    custom_best_names = {0: "player", 1: "football"}
+    assert resolve_player_class_ids(custom_best_names) == [0]
+    assert resolve_ball_class_id(custom_best_names) == 1
+
+    roboflow_names = {0: "ball", 1: "goalkeeper", 2: "player", 3: "referee"}
+    assert resolve_player_class_ids(roboflow_names) == [1, 2]
+    assert resolve_ball_class_id(roboflow_names) == 0
+
+    # Explicit overrides take precedence
+    assert resolve_player_class_ids(roboflow_names, configured_ids=(2,)) == [2]
+    assert resolve_ball_class_id(custom_best_names, configured_id=1) == 1

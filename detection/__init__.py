@@ -1,6 +1,11 @@
 """Player and ball detection modules."""
 
-from .ball_detection import BallDetection, BaseBallDetector, YOLOBallDetector
+from .ball_detection import (
+    BallDetection,
+    BaseBallDetector,
+    YOLOBallDetector,
+    resolve_ball_class_id,
+)
 from .jersey_number import JerseyNumberDetector
 from .player_detection import (
     JerseyTeamClassifier,
@@ -8,6 +13,7 @@ from .player_detection import (
     PlayerDetector,
     bbox_iou,
     is_duplicate_bbox,
+    resolve_player_class_ids,
 )
 
 __all__ = [
@@ -20,4 +26,6 @@ __all__ = [
     "YOLOBallDetector",
     "bbox_iou",
     "is_duplicate_bbox",
+    "resolve_ball_class_id",
+    "resolve_player_class_ids",
 ]

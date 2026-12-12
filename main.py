@@ -32,6 +32,7 @@ from soccer_analytics.tracking import BallTracker, PlayerTracker
 def run_pipeline(
     video_path: str | Path,
     config: Optional[PipelineConfig] = None,
+    progress_every: int = 50,
 ) -> Dict[str, Any]:
     """Execute the incremental soccer analytics pipeline on a match clip."""
     cfg = config or PipelineConfig()
@@ -48,9 +49,26 @@ def run_pipeline(
         clip_near_touchline=cfg.detection.clip_near_touchline,
     )
 
-    # Load model once and share across player + ball detectors to minimize RAM.
+    # Load model once and share across player + ball detectors unless a separate ball model is set.
     player_detector = PlayerDetector(cfg.detection)
-    ball_detector = YOLOBallDetector(cfg.detection, model=player_detector.model)
+    share_model = (
+        cfg.detection.ball_model_path is None
+        or Path(cfg.detection.ball_model_path).resolve() == Path(cfg.detection.model_path).resolve()
+    )
+    ball_detector = YOLOBallDetector(
+        cfg.detection,
+        model=player_detector.model if share_model else None,
+    )
+    player_class_labels = [
+        f"{cid}:{player_detector.model.names[cid]}" for cid in player_detector.player_class_ids
+    ]
+    ball_class_label = f"{ball_detector.ball_class_id}:{ball_detector.model.names[ball_detector.ball_class_id]}"
+    print(
+        f"[init] device={cfg.detection.device} | model={cfg.detection.model_path.name} "
+        f"| players={player_class_labels} | ball={ball_class_label} "
+        f"| sample_fps={meta.sample_fps:.1f} | imgsz={cfg.detection.player_imgsz}",
+        flush=True,
+    )
     jersey_detector = (
         JerseyNumberDetector(cfg.detection)
         if cfg.detection.enable_jersey_number_detection
@@ -182,6 +200,16 @@ def run_pipeline(
                 rss = proc.memory_info().rss / 1048576.0
                 peak_rss_mb = max(peak_rss_mb, rss)
 
+            if progress_every > 0 and frames_processed % progress_every == 0:
+                elapsed_now = max(time.perf_counter() - t_start, 1e-3)
+                proc_fps = frames_processed / elapsed_now
+                print(
+                    f"[progress] frames={frames_processed} | t={packet.timestamp:.1f}s "
+                    f"| speed={proc_fps:.1f} fps | players={len(tracked_players)} "
+                    f"| ball={tracked_ball.status} | events={len(event_fusion.events)}",
+                    flush=True,
+                )
+
         event_fusion.flush()
     finally:
         if cfg.output.show_video:
@@ -217,6 +245,9 @@ def run_pipeline(
     event_counts = Counter(e.event_type for e in all_events)
     return {
         "video": str(meta.path),
+        "device": cfg.detection.device,
+        "player_classes": player_class_labels,
+        "ball_class": ball_class_label,
         "frames_processed": frames_processed,
         "sample_fps": round(meta.sample_fps, 2),
         "elapsed_sec": round(elapsed_sec, 2),
@@ -245,7 +276,29 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=str(DEFAULT_MODEL_PATH),
-        help="Path to pretrained YOLO .pt weights.",
+        help="Path to pretrained or custom YOLO .pt weights (e.g. best.pt, yolo26x.pt).",
+    )
+    parser.add_argument(
+        "--ball-model",
+        default=None,
+        help="Optional separate YOLO .pt weights for ball detection (defaults to --model).",
+    )
+    parser.add_argument(
+        "--player-classes",
+        default=None,
+        help="Optional comma-separated player class IDs (e.g. '0' or '1,2'). Auto-detected if omitted.",
+    )
+    parser.add_argument(
+        "--ball-class",
+        type=int,
+        default=None,
+        help="Optional ball class ID (e.g. 1 for custom best.pt, 32 for COCO). Auto-detected if omitted.",
+    )
+    parser.add_argument(
+        "--progress-every",
+        type=int,
+        default=50,
+        help="Print progress every N processed frames (0 to disable).",
     )
     parser.add_argument("--fps", type=float, default=5.0, help="Sampling FPS (e.g. 5 or 10).")
     parser.add_argument(
@@ -303,6 +356,14 @@ def main() -> None:
     cfg.video.start_sec = args.start
     cfg.video.max_duration_sec = args.max_duration
     cfg.detection.model_path = Path(args.model)
+    if args.ball_model:
+        cfg.detection.ball_model_path = Path(args.ball_model)
+    if args.player_classes:
+        cfg.detection.player_class_ids = tuple(
+            int(tok.strip()) for tok in args.player_classes.split(",") if tok.strip()
+        )
+    if args.ball_class is not None:
+        cfg.detection.ball_class_id = args.ball_class
     cfg.detection.player_imgsz = args.imgsz
     if args.device == "auto":
         import torch
@@ -328,7 +389,7 @@ def main() -> None:
     if args.no_jersey_numbers:
         cfg.detection.enable_jersey_number_detection = False
 
-    summary = run_pipeline(args.video, cfg)
+    summary = run_pipeline(args.video, cfg, progress_every=args.progress_every)
     for k, v in summary.items():
         print(f"{k}: {v}")
 

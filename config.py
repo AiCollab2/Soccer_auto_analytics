@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_MODEL_PATH = PACKAGE_DIR / "models" / "yolo26n.pt"
@@ -35,7 +35,8 @@ class DetectionConfig:
     dedup_iou_thresh: float = 0.45
     dedup_contain_thresh: float = 0.88
     person_class_id: int = 0
-    ball_class_id: int = 32
+    player_class_ids: Optional[Tuple[int, ...]] = None
+    ball_class_id: Optional[int] = None
     min_player_height_px: float = 0
     max_player_height_px: float = 10000
     max_player_aspect_ratio: float = 10

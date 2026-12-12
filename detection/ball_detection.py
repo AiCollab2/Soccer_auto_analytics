@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 import numpy as np
 from ultralytics import YOLO
@@ -39,8 +39,49 @@ class BaseBallDetector(ABC):
         """Return candidate ball detections sorted by confidence descending."""
 
 
+_BALL_CLASS_NAMES_PRIORITY = (
+    "football",
+    "soccer ball",
+    "soccer_ball",
+    "soccer-ball",
+    "ball",
+    "sports ball",
+    "sports_ball",
+)
+
+
+def resolve_ball_class_id(
+    names: Mapping[int, str],
+    configured_id: Optional[int] = None,
+) -> int:
+    """Resolve the ball class ID from model class names (supports COCO and custom soccer models)."""
+    if configured_id is not None:
+        cid = int(configured_id)
+        if cid not in names:
+            raise ValueError(
+                f"Configured ball_class_id={cid} not in model classes: {dict(names)}"
+            )
+        return cid
+
+    normalized = {int(cid): str(label).strip().lower() for cid, label in names.items()}
+    for target in _BALL_CLASS_NAMES_PRIORITY:
+        for cid, label in normalized.items():
+            if label == target:
+                return cid
+    for cid, label in normalized.items():
+        if "ball" in label:
+            return cid
+    if 32 in normalized:
+        return 32
+
+    raise ValueError(
+        f"Could not auto-detect ball class ID from model classes: {dict(names)}. "
+        "Specify --ball-class or --ball-model explicitly."
+    )
+
+
 class YOLOBallDetector(BaseBallDetector):
-    """Ball detector reusing COCO YOLO `sports ball` (class 32) via ROI + pitch tiles."""
+    """Ball detector using YOLO weights (COCO `sports ball` or custom `football`/`ball`) via ROI + pitch tiles."""
 
     def __init__(
         self,
@@ -54,11 +95,10 @@ class YOLOBallDetector(BaseBallDetector):
             weights = self.config.ball_model_path or self.config.model_path
             self.model = YOLO(str(weights))
 
-        names = self.model.names
-        if self.config.ball_class_id not in names:
-            raise ValueError(
-                f"Configured ball_class_id={self.config.ball_class_id} not in model classes: {names}"
-            )
+        self.ball_class_id = resolve_ball_class_id(
+            self.model.names,
+            configured_id=self.config.ball_class_id,
+        )
 
     def detect(
         self,
@@ -129,7 +169,7 @@ class YOLOBallDetector(BaseBallDetector):
             imgsz=self.config.ball_roi_imgsz,
             conf=self.config.ball_conf,
             iou=0.45,
-            classes=[self.config.ball_class_id],
+            classes=[self.ball_class_id],
             device=self.config.device,
             batch=self.config.batch_size,
             verbose=False,

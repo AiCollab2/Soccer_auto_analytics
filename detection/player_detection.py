@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -155,8 +155,49 @@ class JerseyTeamClassifier:
                 det.team_id = self._team_labels[0] if d0 <= d1 else self._team_labels[1]
 
 
+_CUSTOM_PLAYER_CLASS_NAMES = {"player", "players", "goalkeeper", "gk", "footballer"}
+_COCO_PERSON_CLASS_NAMES = {"person"}
+
+
+def resolve_player_class_ids(
+    names: Mapping[int, str],
+    configured_ids: Optional[Sequence[int]] = None,
+    fallback_id: int = 0,
+) -> List[int]:
+    """Resolve player class IDs from model class names (supports COCO and custom soccer models)."""
+    if configured_ids is not None:
+        ids = [int(cid) for cid in configured_ids]
+        missing = [cid for cid in ids if cid not in names]
+        if missing:
+            raise ValueError(
+                f"Configured player_class_ids={ids} missing from model classes: {dict(names)}"
+            )
+        return ids
+
+    normalized = {int(cid): str(label).strip().lower() for cid, label in names.items()}
+    custom_matches = [
+        cid for cid, label in normalized.items() if label in _CUSTOM_PLAYER_CLASS_NAMES
+    ]
+    if custom_matches:
+        return sorted(custom_matches)
+
+    person_matches = [
+        cid for cid, label in normalized.items() if label in _COCO_PERSON_CLASS_NAMES
+    ]
+    if person_matches:
+        return sorted(person_matches)
+
+    if fallback_id in normalized:
+        return [int(fallback_id)]
+
+    raise ValueError(
+        f"Could not auto-detect player class IDs from model classes: {dict(names)}. "
+        "Specify --player-classes explicitly."
+    )
+
+
 class PlayerDetector:
-    """Runs CPU-friendly batch-1 YOLO person detection filtered to pitch players."""
+    """Runs YOLO player detection filtered to pitch players (COCO or custom weights)."""
 
     def __init__(
         self,
@@ -165,6 +206,11 @@ class PlayerDetector:
     ) -> None:
         self.config = config or DetectionConfig()
         self.model = model if model is not None else YOLO(str(self.config.model_path))
+        self.player_class_ids = resolve_player_class_ids(
+            self.model.names,
+            configured_ids=self.config.player_class_ids,
+            fallback_id=self.config.person_class_id,
+        )
         self.team_classifier = (
             JerseyTeamClassifier() if self.config.enable_team_classification else None
         )
@@ -183,7 +229,7 @@ class PlayerDetector:
             imgsz=self.config.player_imgsz,
             conf=self.config.player_conf,
             iou=self.config.player_iou,
-            classes=[self.config.person_class_id],
+            classes=self.player_class_ids,
             device=self.config.device,
             batch=self.config.batch_size,
             verbose=False,
