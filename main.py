@@ -104,6 +104,7 @@ def run_pipeline(
     frames_processed = 0
     total_player_obs = 0
     unique_track_ids = set()
+    track_frame_counts: Counter[int] = Counter()
     ball_visible_frames = 0
     possession_counts: Counter[str] = Counter()
     camera_cuts = 0
@@ -125,39 +126,68 @@ def run_pipeline(
 
             if jersey_detector is not None and tracked_players:
                 ocr_interval = max(1, cfg.detection.jersey_ocr_interval_frames)
+                reverify_interval = max(
+                    ocr_interval * 2, cfg.detection.jersey_ocr_reverify_interval_frames
+                )
                 ocr_budget = max(1, cfg.detection.jersey_ocr_max_per_frame)
                 min_h = cfg.detection.jersey_ocr_min_height_px
-                # Prioritize larger (closer, more readable) players within the per-frame OCR budget.
+                # Prioritize unassigned/unconfirmed/1-digit tracks first, then largest players;
+                # confirmed 2-digit tracks stay on periodic re-verification so wrong reads auto-correct.
                 candidates = [
                     p
                     for p in tracked_players
                     if (p.bbox_xyxy[3] - p.bbox_xyxy[1]) >= min_h
                 ]
                 candidates.sort(
-                    key=lambda p: p.bbox_xyxy[3] - p.bbox_xyxy[1],
-                    reverse=True,
+                    key=lambda p: (
+                        0
+                        if (
+                            not player_tracker.has_confirmed_jersey(p.track_id)
+                            or not p.jersey_number
+                            or len(p.jersey_number) < 2
+                        )
+                        else 1,
+                        -(p.bbox_xyxy[3] - p.bbox_xyxy[1]),
+                    )
                 )
                 ocr_ran = 0
                 for player in candidates:
                     if ocr_ran >= ocr_budget:
                         break
                     is_locked = player_tracker.has_confirmed_jersey(player.track_id)
-                    if is_locked and (not player.jersey_number or len(player.jersey_number) >= 2):
-                        continue
+                    is_stable_two_digit = (
+                        is_locked
+                        and player.jersey_number is not None
+                        and len(player.jersey_number) >= 2
+                    )
                     traj_len = len(player_tracker.get_trajectory(player.track_id))
-                    check_period = ocr_interval * 4 if is_locked else ocr_interval
+                    check_period = reverify_interval if is_stable_two_digit else ocr_interval
                     if traj_len == 1 or ((packet.sample_index + player.track_id) % check_period == 0):
                         ocr_ran += 1
                         ocr_res = jersey_detector.detect(packet.frame_bgr, player.bbox_xyxy)
                         if ocr_res is not None:
                             num_str, num_conf = ocr_res
-                            confirmed = player_tracker.update_jersey_number(
-                                player.track_id, num_str, num_conf, team_id=player.team_id
+                            bh = player.bbox_xyxy[3] - player.bbox_xyxy[1]
+                            player_tracker.update_jersey_number(
+                                player.track_id,
+                                num_str,
+                                num_conf,
+                                team_id=player.team_id,
+                                bbox_height=bh,
                             )
-                            if confirmed is not None:
-                                player.jersey_number = confirmed
-                                if player.team_id != "UNKNOWN":
-                                    player.player_identity = f"{player.team_id}_#{confirmed}"
+                            new_tid = player_tracker.try_relink_by_jersey(player.track_id)
+                            if new_tid != player.track_id:
+                                player.track_id = new_tid
+
+                # Sync all active players with latest confirmed / auto-corrected jersey numbers
+                for player in tracked_players:
+                    latest_num = player_tracker.get_confirmed_jersey(player.track_id)
+                    player.jersey_number = latest_num
+                    player.player_identity = (
+                        f"{player.team_id}_#{latest_num}"
+                        if (latest_num is not None and player.team_id != "UNKNOWN")
+                        else None
+                    )
 
             hint_center, hint_radius = ball_tracker.get_search_hint(packet.timestamp)
             ball_dets = ball_detector.detect(
@@ -207,7 +237,9 @@ def run_pipeline(
 
             frames_processed += 1
             total_player_obs += len(tracked_players)
-            unique_track_ids.update(p.track_id for p in tracked_players)
+            for p in tracked_players:
+                unique_track_ids.add(p.track_id)
+                track_frame_counts[p.track_id] += 1
             if tracked_ball.status == "VISIBLE":
                 ball_visible_frames += 1
             possession_counts[possession.state.value] += 1
@@ -259,6 +291,9 @@ def run_pipeline(
     gc.collect()
 
     event_counts = Counter(e.event_type for e in all_events)
+    lengths = sorted(track_frame_counts.values())
+    avg_track_len = round(sum(lengths) / len(lengths), 1) if lengths else 0.0
+    median_track_len = float(np.median(lengths)) if lengths else 0.0
     return {
         "video": str(meta.path),
         "device": cfg.detection.device,
@@ -270,6 +305,13 @@ def run_pipeline(
         "peak_rss_mb": round(peak_rss_mb, 1),
         "avg_players_per_frame": round(total_player_obs / max(frames_processed, 1), 2),
         "unique_track_ids": len(unique_track_ids),
+        "avg_track_length_frames": avg_track_len,
+        "median_track_length_frames": median_track_len,
+        "reid_merges": player_tracker.reid_merges,
+        "jersey_reid_merges": player_tracker.jersey_reid_merges,
+        "jersey_confirmed_players": len(player_tracker._confirmed_jerseys),
+        "jersey_corrections": len(player_tracker.jersey_corrections),
+        "team_flips": player_tracker.team_flips,
         "ball_visible_frames": ball_visible_frames,
         "ball_visibility_rate": round(ball_visible_frames / max(frames_processed, 1), 3),
         "camera_cuts": camera_cuts,

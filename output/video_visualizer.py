@@ -96,12 +96,24 @@ class AnnotatedVideoWriter:
                 label += f" #{p.jersey_number}"
             if p.team_id != "UNKNOWN":
                 label += f" [{p.team_id[-1]}]"
+            (tw, th), baseline = cv2.getTextSize(
+                label, cv2.FONT_HERSHEY_SIMPLEX, 0.50, 1
+            )
+            lx = max(0, min(w - tw - 6, x1))
+            ly = max(th + 6, y1 - 4)
+            cv2.rectangle(
+                canvas,
+                (lx - 2, ly - th - 4),
+                (lx + tw + 4, ly + baseline),
+                (20, 24, 28),
+                -1,
+            )
             cv2.putText(
                 canvas,
                 label,
-                (x1, max(16, y1 - 5)),
+                (lx, ly - 1),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
+                0.50,
                 color,
                 1,
                 cv2.LINE_AA,

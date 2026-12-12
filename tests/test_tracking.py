@@ -235,3 +235,95 @@ def test_auto_class_id_resolution_for_coco_custom_and_roboflow_models() -> None:
     # Explicit overrides take precedence
     assert resolve_player_class_ids(roboflow_names, configured_ids=(2,)) == [2]
     assert resolve_ball_class_id(custom_best_names, configured_id=1) == 1
+
+
+def test_jersey_autocorrection_superset_and_conflict_resolution() -> None:
+    tracker = PlayerTracker(TrackingConfig(jersey_min_votes=2), sample_fps=10.0)
+    tracker._active_track_ids = {1, 2}
+
+    # 1. Single-frame wrong high-conf read (#28) auto-corrects to #23 once #23 builds consensus
+    assert tracker.update_jersey_number(1, "28", 0.82, team_id="TEAM_A", bbox_height=70.0) == "28"
+    tracker.update_jersey_number(1, "23", 0.78, team_id="TEAM_A", bbox_height=105.0)
+    assert tracker.update_jersey_number(1, "23", 0.85, team_id="TEAM_A", bbox_height=110.0) == "23"
+    assert any(c == (1, "28", "23") for c in tracker.jersey_corrections)
+
+    # 2. Locked wrong number (#23) STILL auto-corrects if clearly stronger consensus (#12) arrives
+    for _ in range(4):
+        tracker.update_jersey_number(1, "12", 0.90, team_id="TEAM_A", bbox_height=115.0)
+    assert tracker.get_confirmed_jersey(1) == "12"
+    assert any(c == (1, "23", "12") for c in tracker.jersey_corrections)
+
+    # 3. 1-digit partial read (#4) upgrades automatically to 2-digit superset (#14)
+    tracker.update_jersey_number(2, "4", 0.75, team_id="TEAM_A", bbox_height=80.0)
+    assert tracker.update_jersey_number(2, "4", 0.75, team_id="TEAM_A", bbox_height=80.0) == "4"
+    tracker.update_jersey_number(2, "14", 0.80, team_id="TEAM_A", bbox_height=100.0)
+    assert tracker.update_jersey_number(2, "14", 0.82, team_id="TEAM_A", bbox_height=100.0) == "14"
+
+    # 4. Active same-team conflict: Track 3 builds stronger evidence for #14 -> Track 2 auto-corrected
+    tracker._active_track_ids = {1, 2, 3}
+    for _ in range(4):
+        tracker.update_jersey_number(3, "14", 0.92, team_id="TEAM_A", bbox_height=120.0)
+    assert tracker.get_confirmed_jersey(3) == "14"
+    assert tracker.get_confirmed_jersey(2) != "14"
+
+
+def test_appearance_reid_and_jersey_relink_maintain_consistent_id() -> None:
+    cfg = TrackingConfig(
+        track_buffer_sec=0.5,
+        enable_appearance_reid=True,
+        reid_max_lost_sec=8.0,
+        reid_min_similarity=0.70,
+        jersey_min_votes=2,
+    )
+    tracker = PlayerTracker(cfg, sample_fps=10.0)
+
+    # Create a synthetic frame with a distinct red/white player torso+shorts at x=300, y=400
+    def _frame_with_player(px: int, py: int) -> np.ndarray:
+        img = np.full((600, 800, 3), (40, 120, 45), dtype=np.uint8)
+        # Torso (red in BGR) + shorts (white)
+        cv2.rectangle(img, (px - 15, py - 50), (px + 15, py - 24), (30, 35, 220), -1)
+        cv2.rectangle(img, (px - 15, py - 24), (px + 15, py - 8), (235, 235, 235), -1)
+        return img
+
+    # Track player for 3 frames -> gets canonical ID
+    first_id = None
+    for i in range(3):
+        f = _frame_with_player(300 + i * 2, 400)
+        res = tracker.update([_make_player_det(300.0 + i * 2, 400.0, "TEAM_A")], frame_id=i * 3, timestamp=i * 0.1, frame_bgr=f)
+        assert len(res) == 1
+        first_id = res[0].track_id
+
+    # Long occlusion exceeding track_buffer_sec (0.5s -> 1.2s gap = 12 empty frames)
+    empty = np.full((600, 800, 3), (40, 120, 45), dtype=np.uint8)
+    for k in range(12):
+        tracker.update([], frame_id=10 + k * 3, timestamp=0.3 + k * 0.1, frame_bgr=empty)
+
+    # Player reappears nearby with same appearance (2 frames for BoT-SORT track activation)
+    recovered = []
+    for j in range(2):
+        f_back = _frame_with_player(345 + j * 2, 402)
+        recovered = tracker.update(
+            [_make_player_det(345.0 + j * 2, 402.0, "TEAM_A")],
+            frame_id=50 + j * 3,
+            timestamp=1.6 + j * 0.1,
+            frame_bgr=f_back,
+        )
+    assert len(recovered) == 1
+    assert recovered[0].track_id == first_id
+    assert tracker.reid_merges >= 1
+
+    # Also test jersey-based Re-ID relinking when an inactive player returns far away (>8s later)
+    tracker.update_jersey_number(first_id, "7", 0.85, team_id="TEAM_A", bbox_height=100.0)
+    assert tracker.update_jersey_number(first_id, "7", 0.88, team_id="TEAM_A", bbox_height=100.0) == "7"
+    tracker._active_track_ids = {99}
+    tracker.update_jersey_number(99, "7", 0.86, team_id="TEAM_A", bbox_height=100.0)
+    tracker.update_jersey_number(99, "7", 0.89, team_id="TEAM_A", bbox_height=100.0)
+    assert tracker.try_relink_by_jersey(99) == first_id
+    assert tracker.jersey_reid_merges >= 1
+
+    # Also test team hysteresis: 8 TEAM_A votes followed by 2 noisy TEAM_B votes stays TEAM_A
+    for _ in range(8):
+        assert tracker._resolve_team_id(first_id, "TEAM_A") == "TEAM_A"
+    assert tracker._resolve_team_id(first_id, "TEAM_B") == "TEAM_A"
+    assert tracker._resolve_team_id(first_id, "TEAM_B") == "TEAM_A"
+    assert tracker.team_flips == 0

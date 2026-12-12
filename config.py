@@ -45,11 +45,13 @@ class DetectionConfig:
     clip_near_touchline: bool = True
     pitch_green_min_ratio: float = 0.12
     enable_jersey_number_detection: bool = True
-    jersey_ocr_min_height_px: float = 72.0
+    jersey_ocr_min_height_px: float = 56.0
     jersey_ocr_min_conf: float = 0.55
-    jersey_ocr_interval_frames: int = 10
-    jersey_ocr_max_per_frame: int = 3
+    jersey_ocr_interval_frames: int = 6
+    jersey_ocr_reverify_interval_frames: int = 24
+    jersey_ocr_max_per_frame: int = 4
     jersey_ocr_multipass: bool = False
+    jersey_ocr_min_sharpness: float = 18.0
     # Ball detector settings (ROI + tile fallback for small balls in 1080p)
     ball_conf: float = 0.09
     ball_roi_imgsz: int = 640
@@ -65,12 +67,12 @@ class DetectionConfig:
 class TrackingConfig:
     """Multi-object player and ball tracking parameters."""
 
-    # ByteTrack parameters tuned for sampled (5-10 FPS) sports video
-    track_high_thresh: float = 0.28
+    # BoT-SORT / ByteTrack parameters tuned for broadcast sports video
+    track_high_thresh: float = 0.25
     track_low_thresh: float = 0.10
-    new_track_thresh: float = 0.32
-    track_buffer_sec: float = 3.0
-    match_thresh: float = 0.80
+    new_track_thresh: float = 0.30
+    track_buffer_sec: float = 6.0
+    match_thresh: float = 0.85
     fuse_score: bool = True
     dedup_iou_thresh: float = 0.45
     dedup_contain_thresh: float = 0.88
@@ -80,9 +82,15 @@ class TrackingConfig:
     appearance_thresh: float = 0.25
     with_reid: bool = False
     max_history_frames: int = 60
-    team_vote_window: int = 12
-    jersey_vote_window: int = 15
-    jersey_min_votes: int = 3
+    team_vote_window: int = 60
+    jersey_vote_window: int = 30
+    jersey_min_votes: int = 2
+    jersey_autocorrect_margin: float = 1.15
+    # Lightweight appearance + jersey Re-ID gallery across occlusions/pans
+    enable_appearance_reid: bool = True
+    reid_max_lost_sec: float = 8.0
+    reid_min_similarity: float = 0.72
+    reid_max_speed_px_s: float = 320.0
     # Ball tracker parameters
     ball_max_jump_px_per_sec: float = 1400.0
     ball_roi_expand_px_per_sec: float = 380.0

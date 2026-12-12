@@ -52,6 +52,7 @@ class JerseyNumberDetector:
         self.config = config or DetectionConfig()
         self._ocr: Optional[Any] = ocr_engine
         self._init_attempted = ocr_engine is not None
+        self._injected_engine = ocr_engine is not None
 
     def _ensure_engine(self) -> Optional[Any]:
         if self._init_attempted:
@@ -93,23 +94,32 @@ class JerseyNumberDetector:
 
     @staticmethod
     def _prepare_torso_crop(
-        frame_bgr: np.ndarray, bbox_xyxy: Tuple[float, float, float, float]
+        frame_bgr: np.ndarray,
+        bbox_xyxy: Tuple[float, float, float, float],
+        min_sharpness: float = 0.0,
     ) -> Optional[np.ndarray]:
         h_img, w_img = frame_bgr.shape[:2]
         x1, y1, x2, y2 = bbox_xyxy
         bw = x2 - x1
         bh = y2 - y1
-        if bw < 22.0 or bh < 45.0:
+        if bw < 20.0 or bh < 45.0:
             return None
 
         tx1 = max(0, int(round(x1 + 0.12 * bw)))
         tx2 = min(w_img, int(round(x2 - 0.12 * bw)))
-        ty1 = max(0, int(round(y1 + 0.18 * bh)))
-        ty2 = min(h_img, int(round(y1 + 0.56 * bh)))
+        ty1 = max(0, int(round(y1 + 0.16 * bh)))
+        ty2 = min(h_img, int(round(y1 + 0.58 * bh)))
         if tx2 - tx1 < 12 or ty2 - ty1 < 14:
             return None
 
         roi = frame_bgr[ty1:ty2, tx1:tx2]
+        if min_sharpness > 0.0:
+            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+            # Skip heavily motion-blurred or blank uniform crops before invoking OCR.
+            sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if sharpness < min_sharpness and float(gray.std()) < 14.0:
+                return None
+
         roi_h = roi.shape[0]
         scale = min(2.5, max(1.0, 96.0 / max(roi_h, 1)))
         up = (
@@ -184,7 +194,8 @@ class JerseyNumberDetector:
         if bh < self.config.jersey_ocr_min_height_px:
             return None
 
-        crop = self._prepare_torso_crop(frame_bgr, bbox_xyxy)
+        min_sharp = 0.0 if self._injected_engine else self.config.jersey_ocr_min_sharpness
+        crop = self._prepare_torso_crop(frame_bgr, bbox_xyxy, min_sharpness=min_sharp)
         if crop is None:
             return None
 
