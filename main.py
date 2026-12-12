@@ -273,9 +273,17 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Disable automatic jersey number OCR detection.",
     )
-    parser.add_argument("--show", action="store_true", help="Display annotated video live in a window while processing (press q or Esc to quit).")
-   parser.add_argument("--no-save", action="store_true", help="Skip saving all output files (MP4, JSON, CSV).")
-    eturn parser.parse_args()
+    parser.add_argument(
+        "--show",
+        action="store_true",
+        help="Display annotated video live in a window while processing (press q or Esc to quit).",
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="Skip saving all output files (MP4, JSON, CSV).",
+    )
+    return parser.parse_args()
 
 
 def main() -> None:
