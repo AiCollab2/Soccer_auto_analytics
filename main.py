@@ -125,13 +125,29 @@ def run_pipeline(
 
             if jersey_detector is not None and tracked_players:
                 ocr_interval = max(1, cfg.detection.jersey_ocr_interval_frames)
-                for player in tracked_players:
+                ocr_budget = max(1, cfg.detection.jersey_ocr_max_per_frame)
+                min_h = cfg.detection.jersey_ocr_min_height_px
+                # Prioritize larger (closer, more readable) players within the per-frame OCR budget.
+                candidates = [
+                    p
+                    for p in tracked_players
+                    if (p.bbox_xyxy[3] - p.bbox_xyxy[1]) >= min_h
+                ]
+                candidates.sort(
+                    key=lambda p: p.bbox_xyxy[3] - p.bbox_xyxy[1],
+                    reverse=True,
+                )
+                ocr_ran = 0
+                for player in candidates:
+                    if ocr_ran >= ocr_budget:
+                        break
                     is_locked = player_tracker.has_confirmed_jersey(player.track_id)
                     if is_locked and (not player.jersey_number or len(player.jersey_number) >= 2):
                         continue
                     traj_len = len(player_tracker.get_trajectory(player.track_id))
                     check_period = ocr_interval * 4 if is_locked else ocr_interval
                     if traj_len == 1 or ((packet.sample_index + player.track_id) % check_period == 0):
+                        ocr_ran += 1
                         ocr_res = jersey_detector.detect(packet.frame_bgr, player.bbox_xyxy)
                         if ocr_res is not None:
                             num_str, num_conf = ocr_res

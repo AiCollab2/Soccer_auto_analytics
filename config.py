@@ -45,9 +45,11 @@ class DetectionConfig:
     clip_near_touchline: bool = True
     pitch_green_min_ratio: float = 0.12
     enable_jersey_number_detection: bool = True
-    jersey_ocr_min_height_px: float = 52.0
+    jersey_ocr_min_height_px: float = 72.0
     jersey_ocr_min_conf: float = 0.55
-    jersey_ocr_interval_frames: int = 3
+    jersey_ocr_interval_frames: int = 10
+    jersey_ocr_max_per_frame: int = 3
+    jersey_ocr_multipass: bool = False
     # Ball detector settings (ROI + tile fallback for small balls in 1080p)
     ball_conf: float = 0.09
     ball_roi_imgsz: int = 640

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Optional, Tuple
 
@@ -72,9 +73,11 @@ class JerseyNumberDetector:
         try:
             from rapidocr import RapidOCR
 
+            logging.getLogger("RapidOCR").setLevel(logging.ERROR)
             try:
                 self._ocr = RapidOCR(
                     params={
+                        "Global.log_level": "error",
                         "Det.thresh": 0.16,
                         "Det.box_thresh": 0.16,
                         "Det.unclip_ratio": 2.1,
@@ -83,6 +86,7 @@ class JerseyNumberDetector:
                 )
             except Exception:
                 self._ocr = RapidOCR()
+            logging.getLogger("RapidOCR").setLevel(logging.ERROR)
         except Exception:
             self._ocr = None
         return self._ocr
@@ -106,14 +110,20 @@ class JerseyNumberDetector:
             return None
 
         roi = frame_bgr[ty1:ty2, tx1:tx2]
-        up = cv2.resize(roi, (0, 0), fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
-        blur = cv2.GaussianBlur(up, (0, 0), 1.5)
-        sharp = cv2.addWeighted(up, 1.6, blur, -0.6, 0)
+        roi_h = roi.shape[0]
+        scale = min(2.5, max(1.0, 96.0 / max(roi_h, 1)))
+        up = (
+            cv2.resize(roi, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            if scale > 1.05
+            else roi
+        )
+        blur = cv2.GaussianBlur(up, (0, 0), 1.2)
+        sharp = cv2.addWeighted(up, 1.5, blur, -0.5, 0)
         lab = cv2.cvtColor(sharp, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
         l_ch = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(4, 4)).apply(l_ch)
         enh = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-        return cv2.copyMakeBorder(enh, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
+        return cv2.copyMakeBorder(enh, 8, 8, 8, 8, cv2.BORDER_REPLICATE)
 
     def _run_ocr(
         self,
@@ -179,16 +189,15 @@ class JerseyNumberDetector:
             return None
 
         res = self._run_ocr(crop, use_det=True)
-        if res is not None:
+        if res is not None or not self.config.jersey_ocr_multipass:
             return res
 
-        # Inverted pass helps dark-on-light/low-contrast prints when normal pass misses.
+        # Optional multi-pass fallback when jersey_ocr_multipass=True.
         inv_crop = 255 - crop
         res = self._run_ocr(inv_crop, use_det=True)
         if res is not None:
             return res
 
-        # Recognition-only fallback when text detector misses small/blurry digits.
         rec_conf = max(self.config.jersey_ocr_min_conf, 0.72)
         res = self._run_ocr(crop, use_det=False, min_conf_override=rec_conf)
         if res is not None:
