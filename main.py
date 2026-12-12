@@ -107,18 +107,22 @@ def run_pipeline(
             if jersey_detector is not None and tracked_players:
                 ocr_interval = max(1, cfg.detection.jersey_ocr_interval_frames)
                 for player in tracked_players:
-                    if player_tracker.has_confirmed_jersey(player.track_id):
+                    is_locked = player_tracker.has_confirmed_jersey(player.track_id)
+                    if is_locked and (not player.jersey_number or len(player.jersey_number) >= 2):
                         continue
                     traj_len = len(player_tracker.get_trajectory(player.track_id))
-                    if traj_len == 1 or ((packet.sample_index + player.track_id) % ocr_interval == 0):
+                    check_period = ocr_interval * 4 if is_locked else ocr_interval
+                    if traj_len == 1 or ((packet.sample_index + player.track_id) % check_period == 0):
                         ocr_res = jersey_detector.detect(packet.frame_bgr, player.bbox_xyxy)
                         if ocr_res is not None:
                             num_str, num_conf = ocr_res
                             confirmed = player_tracker.update_jersey_number(
-                                player.track_id, num_str, num_conf
+                                player.track_id, num_str, num_conf, team_id=player.team_id
                             )
                             if confirmed is not None:
                                 player.jersey_number = confirmed
+                                if player.team_id != "UNKNOWN":
+                                    player.player_identity = f"{player.team_id}_#{confirmed}"
 
             hint_center, hint_radius = ball_tracker.get_search_hint(packet.timestamp)
             ball_dets = ball_detector.detect(
