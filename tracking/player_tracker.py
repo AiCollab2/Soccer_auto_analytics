@@ -157,7 +157,7 @@ class PlayerTracker:
                     chosen = next((cand for cand in ranked if count_by_num[cand] >= self.config.jersey_min_votes and not any(sum(c * (1.15 if len(n) == 2 and c >= 0.60 else 1.0) for n, c in self._jersey_votes.get(otid, ()) if n == onum) > score_by_num[cand] * 1.25 for otid, onum in self._confirmed_jerseys.items() if otid != track_id and onum == cand and self._track_teams.get(otid) == eff_team)), None)
                     if chosen is None:
                         return None
-                     best_num = chosen    
+                    best_num = chosen    
 
             if count_by_num[best_num] >= self.config.jersey_min_votes:
                 self._confirmed_jerseys[track_id] = best_num
