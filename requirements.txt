@@ -6,4 +6,6 @@ scikit-learn>=1.4.0
 lap>=0.5.12
 psutil>=5.9.0
 pytest>=8.0.0
-rapidocr-onnxruntime>=1.4.0
+rapidocr-onnxruntime>=1.4.0; python_version < "3.13"
+rapidocr>=2.0.0; python_version >= "3.13"
+onnxruntime>=1.18.0; python_version >= "3.13"

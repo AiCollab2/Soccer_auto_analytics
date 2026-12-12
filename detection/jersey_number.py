@@ -65,6 +65,24 @@ class JerseyNumberDetector:
                 det_unclip_ratio=2.1,
                 text_score=0.30,
             )
+            return self._ocr
+        except Exception:
+            pass
+
+        try:
+            from rapidocr import RapidOCR
+
+            try:
+                self._ocr = RapidOCR(
+                    params={
+                        "Det.thresh": 0.16,
+                        "Det.box_thresh": 0.16,
+                        "Det.unclip_ratio": 2.1,
+                        "Global.text_score": 0.30,
+                    }
+                )
+            except Exception:
+                self._ocr = RapidOCR()
         except Exception:
             self._ocr = None
         return self._ocr
@@ -107,12 +125,12 @@ class JerseyNumberDetector:
         if engine is None:
             return None
         try:
-            results, _ = engine(image_bgr, use_det=use_det, use_cls=False, use_rec=True)
+            raw = engine(image_bgr, use_det=use_det, use_cls=False, use_rec=True)
         except TypeError:
             if not use_det:
                 return None
-            results, _ = engine(image_bgr)
-        if not results:
+            raw = engine(image_bgr)
+        if not raw:
             return None
 
         min_conf = (
@@ -120,16 +138,25 @@ class JerseyNumberDetector:
             if min_conf_override is not None
             else self.config.jersey_ocr_min_conf
         )
+
+        # Normalize both modern RapidOCROutput (txts/scores) and legacy (results, elapse) tuples.
+        pairs = []
+        if hasattr(raw, "txts") and hasattr(raw, "scores"):
+            txts = raw.txts or ()
+            scores = raw.scores or ()
+            pairs = [(str(t), float(s)) for t, s in zip(txts, scores)]
+        else:
+            results = raw[0] if isinstance(raw, tuple) and len(raw) == 2 else raw
+            if not results:
+                return None
+            for item in results:
+                if len(item) >= 3:
+                    pairs.append((str(item[1]), float(item[2])))
+                elif len(item) == 2:
+                    pairs.append((str(item[0]), float(item[1])))
+
         best: Optional[Tuple[str, float]] = None
-        for item in results:
-            if len(item) >= 3:
-                text = str(item[1])
-                score = float(item[2])
-            elif len(item) == 2:
-                text = str(item[0])
-                score = float(item[1])
-            else:
-                continue
+        for text, score in pairs:
             parsed = parse_jersey_digits(text, score, min_conf=min_conf)
             if parsed is not None and (best is None or parsed[1] > best[1]):
                 best = parsed

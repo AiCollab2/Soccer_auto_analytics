@@ -200,6 +200,17 @@ def test_jersey_number_parsing_and_temporal_voting() -> None:
     res = detector.detect(fake_frame, (100.0, 100.0, 140.0, 180.0))
     assert res == ("10", 0.88)
 
+    # Also verify modern rapidocr v2/v3 RapidOCROutput (.txts / .scores) format
+    class _ModernOCRResult:
+        txts = ("23",)
+        scores = (0.91,)
+
+    modern_detector = JerseyNumberDetector(
+        DetectionConfig(jersey_ocr_min_height_px=50.0),
+        ocr_engine=lambda img, **kwargs: _ModernOCRResult(),
+    )
+    assert modern_detector.detect(fake_frame, (100.0, 100.0, 140.0, 180.0)) == ("23", 0.91)
+
     tracker = PlayerTracker(TrackingConfig(jersey_min_votes=2), sample_fps=10.0)
     # Moderate confidence needs 2 votes; high confidence (>=0.78) confirms immediately
     assert tracker.update_jersey_number(7, "10", 0.65) is None
