@@ -153,11 +153,11 @@ def run_pipeline(
                     possession=possession,
                     new_events=new_events,
                 )
-               if cfg.output.show_video:
+            if cfg.output.show_video:
                    cv2.imshow("Soccer Analytics", canvas)
                    if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
                        break
-           if csv_writer is not None:
+            if csv_writer is not None:
                 csv_writer.write_frame(
                     frame_id=packet.frame_id,
                     timestamp=packet.timestamp,
