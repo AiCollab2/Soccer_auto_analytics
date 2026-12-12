@@ -71,6 +71,11 @@ class TrackingConfig:
     fuse_score: bool = True
     dedup_iou_thresh: float = 0.45
     dedup_contain_thresh: float = 0.88
+    tracker_type: str = "botsort"
+    gmc_method: str = "sparseOptFlow"
+    proximity_thresh: float = 0.50
+    appearance_thresh: float = 0.25
+    with_reid: bool = False
     max_history_frames: int = 60
     team_vote_window: int = 12
     jersey_vote_window: int = 15
