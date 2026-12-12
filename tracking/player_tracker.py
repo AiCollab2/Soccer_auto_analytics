@@ -117,8 +117,11 @@ class PlayerTracker:
         )
         frame_rate = max(1, int(round(self.sample_fps)))
         if self.config.tracker_type.lower() == "botsort" and BOTSORT is not None:
-            return BOTSORT(args, frame_rate=frame_rate)
-        tracker = BYTETracker(args, frame_rate=frame_rate)
+            try:
+                 return BOTSORT(args, frame_rate=frame_rate)
+                except TypeError:
+                    return BOTSORT(args)
+                   tracker = BYTETracker(args, frame_rate=frame_rate)
         # Sparse optical-flow GMC helps at >=8 FPS but degrades on large 5-FPS pan jumps.
         if self.sample_fps >= 8.0:
             tracker.gmc = GMC(method="sparseOptFlow", downscale=4)
