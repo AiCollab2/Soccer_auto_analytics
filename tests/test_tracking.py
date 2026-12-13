@@ -344,3 +344,28 @@ def test_commercial_parseq_confidence_and_zero_ultralytics_import() -> None:
 
     # Verify tracker works cleanly without any ultralytics module dependency
     assert "ultralytics.trackers" not in sys.modules
+
+
+def test_clarity_driven_jersey_autocorrection_and_stale_vote_pruning() -> None:
+    tracker = PlayerTracker(TrackingConfig(jersey_min_votes=2), sample_fps=10.0)
+    tracker._active_track_ids = {5}
+
+    # Two blurry distant false reads lock wrong number #11 (low clarity 0.28)
+    tracker.update_jersey_number(5, "11", 0.72, team_id="TEAM_A", bbox_height=60.0, clarity=0.28)
+    assert (
+        tracker.update_jersey_number(5, "11", 0.74, team_id="TEAM_A", bbox_height=62.0, clarity=0.30)
+        == "11"
+    )
+    assert tracker.has_confirmed_jersey(5)
+
+    # Later player turns clearly to camera -> single crystal-clear close-up read (#24) auto-corrects immediately!
+    assert (
+        tracker.update_jersey_number(5, "24", 0.94, team_id="TEAM_A", bbox_height=118.0, clarity=0.86)
+        == "24"
+    )
+    assert any(c == (5, "11", "24") for c in tracker.jersey_corrections)
+    # Stale blurry #11 votes were pruned, so another noisy #11 read cannot flip it back
+    assert (
+        tracker.update_jersey_number(5, "11", 0.70, team_id="TEAM_A", bbox_height=60.0, clarity=0.28)
+        == "24"
+    )

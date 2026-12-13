@@ -57,10 +57,12 @@ class DetectionConfig:
     jersey_ocr_backend: str = "parseq"  # "parseq", "rapidocr", or "auto"
     jersey_parseq_variant: str = "parseq"  # "parseq" or "parseq_tiny"
     jersey_ocr_min_height_px: float = 54.0
-    jersey_ocr_min_conf: float = 0.62
+    jersey_ocr_min_conf: float = 0.65
+    jersey_ocr_single_digit_min_conf: float = 0.80
+    jersey_ocr_min_clarity: float = 0.22
     jersey_ocr_interval_frames: int = 5
     jersey_ocr_reverify_interval_frames: int = 20
-    jersey_ocr_max_per_frame: int = 8
+    jersey_ocr_max_per_frame: int = 12
     jersey_ocr_multipass: bool = False
     jersey_ocr_min_sharpness: float = 14.0
     # Ball detector settings

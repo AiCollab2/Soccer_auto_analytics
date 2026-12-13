@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import csv
 import gc
 import os
 
@@ -37,6 +38,43 @@ from soccer_analytics.output import (
 )
 from soccer_analytics.preprocessing import FramePreprocessor, IncrementalVideoLoader
 from soccer_analytics.tracking import BallTracker, PlayerTracker
+
+
+def _backfill_csv_jerseys(
+    csv_path: Path, final_jerseys: Dict[int, str]
+) -> int:
+    """Retroactively harmonize `jersey_number` in tracking.csv with each track's final auto-corrected number."""
+    if not csv_path.exists() or not final_jerseys:
+        return 0
+    tmp_path = csv_path.with_suffix(".csv.tmp")
+    updated_rows = 0
+    with csv_path.open("r", newline="", encoding="utf-8") as src, tmp_path.open(
+        "w", newline="", encoding="utf-8"
+    ) as dst:
+        reader = csv.reader(src)
+        writer = csv.writer(dst)
+        header = next(reader, None)
+        if header is None:
+            return 0
+        writer.writerow(header)
+        try:
+            tid_idx = header.index("track_id")
+            j_idx = header.index("jersey_number")
+        except ValueError:
+            return 0
+        for row in reader:
+            if len(row) > max(tid_idx, j_idx) and row[tid_idx]:
+                try:
+                    tid = int(row[tid_idx])
+                except ValueError:
+                    tid = -1
+                final_num = final_jerseys.get(tid)
+                if final_num is not None and row[j_idx] != final_num:
+                    row[j_idx] = final_num
+                    updated_rows += 1
+            writer.writerow(row)
+    tmp_path.replace(csv_path)
+    return updated_rows
 
 
 def run_pipeline(
@@ -182,7 +220,7 @@ def run_pipeline(
                 frame_bgr=packet.frame_bgr,
             )
 
-            # Batched GPU jersey recognition + continuous self-correcting verification
+            # Batched GPU jersey recognition + clarity-triggered auto-correction
             if jersey_detector is not None and tracked_players:
                 ocr_interval = max(1, cfg.detection.jersey_ocr_interval_frames)
                 reverify_interval = max(
@@ -190,46 +228,44 @@ def run_pipeline(
                 )
                 ocr_budget = max(1, cfg.detection.jersey_ocr_max_per_frame)
                 min_h = cfg.detection.jersey_ocr_min_height_px
-                candidates = [
-                    p
-                    for p in tracked_players
-                    if (p.bbox_xyxy[3] - p.bbox_xyxy[1]) >= min_h
-                ]
-                candidates.sort(
-                    key=lambda p: (
-                        0
-                        if (
-                            not player_tracker.has_confirmed_jersey(p.track_id)
-                            or not p.jersey_number
-                            or len(p.jersey_number) < 2
-                        )
-                        else 1,
-                        -(p.bbox_xyxy[3] - p.bbox_xyxy[1]),
-                    )
-                )
-                to_query = []
-                for player in candidates:
-                    if len(to_query) >= ocr_budget:
-                        break
-                    is_locked = player_tracker.has_confirmed_jersey(player.track_id)
+                scored_candidates = []
+                for p in tracked_players:
+                    bh = p.bbox_xyxy[3] - p.bbox_xyxy[1]
+                    if bh < min_h:
+                        continue
+                    clarity = jersey_detector.score_clarity(packet.frame_bgr, p.bbox_xyxy)
+                    prev_best_clarity = player_tracker.get_best_jersey_clarity(p.track_id)
+                    # Immediate re-check whenever a clearer view of this player's jersey appears!
+                    is_clearer_view = clarity >= 0.45 and clarity >= prev_best_clarity + 0.12
+                    is_locked = player_tracker.has_confirmed_jersey(p.track_id)
                     is_stable_two_digit = (
                         is_locked
-                        and player.jersey_number is not None
-                        and len(player.jersey_number) >= 2
+                        and p.jersey_number is not None
+                        and len(p.jersey_number) >= 2
                     )
-                    traj_len = len(player_tracker.get_trajectory(player.track_id))
+                    traj_len = len(player_tracker.get_trajectory(p.track_id))
                     check_period = reverify_interval if is_stable_two_digit else ocr_interval
-                    if traj_len == 1 or ((packet.sample_index + player.track_id) % check_period == 0):
-                        to_query.append(player)
+                    due = (
+                        is_clearer_view
+                        or traj_len == 1
+                        or ((packet.sample_index + p.track_id) % check_period == 0)
+                    )
+                    if due:
+                        priority = 0 if is_clearer_view else (1 if not is_stable_two_digit else 2)
+                        scored_candidates.append((priority, -clarity, -bh, p))
+
+                scored_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+                to_query = [item[3] for item in scored_candidates[:ocr_budget]]
 
                 if to_query:
-                    batch_res = jersey_detector.detect_batch(
+                    prev_corr_count = len(player_tracker.jersey_corrections)
+                    batch_res = jersey_detector.detect_batch_with_clarity(
                         packet.frame_bgr,
                         [p.bbox_xyxy for p in to_query],
                     )
                     for player, ocr_res in zip(to_query, batch_res):
                         if ocr_res is not None:
-                            num_str, num_conf = ocr_res
+                            num_str, num_conf, obs_clarity = ocr_res
                             bh = player.bbox_xyxy[3] - player.bbox_xyxy[1]
                             player_tracker.update_jersey_number(
                                 player.track_id,
@@ -237,10 +273,16 @@ def run_pipeline(
                                 num_conf,
                                 team_id=player.team_id,
                                 bbox_height=bh,
+                                clarity=obs_clarity,
                             )
                             new_tid = player_tracker.try_relink_by_jersey(player.track_id)
                             if new_tid != player.track_id:
                                 player.track_id = new_tid
+                    for cid, old_n, new_n in player_tracker.jersey_corrections[prev_corr_count:]:
+                        print(
+                            f"[jersey-autocorrect] t={packet.timestamp:.1f}s | ID {cid}: #{old_n} -> #{new_n}",
+                            flush=True,
+                        )
 
                 for player in tracked_players:
                     latest_num = player_tracker.get_confirmed_jersey(player.track_id)
@@ -325,6 +367,9 @@ def run_pipeline(
             video_writer.close()
         if csv_writer is not None:
             csv_writer.close()
+
+    if cfg.output.save_csv and player_tracker._confirmed_jerseys:
+        _backfill_csv_jerseys(csv_out_path, player_tracker._confirmed_jerseys)
 
     all_events = event_fusion.events
     if cfg.output.save_json:

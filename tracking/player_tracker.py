@@ -271,10 +271,11 @@ class PlayerTracker:
         self._team_votes: Dict[int, Deque[str]] = {}
         self._locked_teams: Dict[int, str] = {}
         self._track_teams: Dict[int, str] = {}
-        # (num_str, confidence, bbox_height)
-        self._jersey_votes: Dict[int, Deque[Tuple[str, float, float]]] = {}
+        # (num_str, confidence, bbox_height, clarity)
+        self._jersey_votes: Dict[int, Deque[Tuple[str, float, float, float]]] = {}
         self._locked_jerseys: Dict[int, str] = {}
         self._confirmed_jerseys: Dict[int, str] = {}
+        self._best_jersey_clarity: Dict[int, float] = {}
         self._known_team_jerseys: Set[Tuple[str, str]] = set()
         # Persistent canonical ID & Re-ID gallery
         self._raw_to_canonical: Dict[int, int] = {}
@@ -302,6 +303,7 @@ class PlayerTracker:
         self._jersey_votes.clear()
         self._locked_jerseys.clear()
         self._confirmed_jerseys.clear()
+        self._best_jersey_clarity.clear()
         self._raw_to_canonical.clear()
         self._last_seen.clear()
         self._appearance.clear()
@@ -315,19 +317,40 @@ class PlayerTracker:
         """Return the current jersey number assigned to a canonical track ID."""
         return self._confirmed_jerseys.get(track_id)
 
+    def get_best_jersey_clarity(self, track_id: int) -> float:
+        """Return the highest visual clarity observed for this track's confirmed jersey."""
+        return self._best_jersey_clarity.get(track_id, 0.0)
+
     def _compute_jersey_scores(
         self, track_id: int
-    ) -> Tuple[Dict[str, float], Dict[str, int]]:
+    ) -> Tuple[Dict[str, float], Dict[str, int], Dict[str, float]]:
         votes = self._jersey_votes.get(track_id, ())
         score_by_num: Dict[str, float] = {}
         count_by_num: Dict[str, int] = {}
-        for num, conf, bh in votes:
-            height_factor = min(1.30, max(0.75, bh / 85.0))
-            two_digit_bonus = 1.15 if (len(num) == 2 and conf >= 0.58) else 1.0
-            weight = conf * height_factor * two_digit_bonus
+        max_clarity_by_num: Dict[str, float] = {}
+        for num, conf, bh, clarity in votes:
+            clarity_boost = 0.35 + 1.85 * (clarity * clarity)
+            height_factor = min(1.35, max(0.65, bh / 85.0))
+            digit_factor = 1.20 if (len(num) == 2 and conf >= 0.62) else 0.90
+            weight = conf * clarity_boost * height_factor * digit_factor
             score_by_num[num] = score_by_num.get(num, 0.0) + weight
             count_by_num[num] = count_by_num.get(num, 0) + 1
-        return score_by_num, count_by_num
+            if clarity > max_clarity_by_num.get(num, 0.0):
+                max_clarity_by_num[num] = clarity
+        return score_by_num, count_by_num, max_clarity_by_num
+
+    def _prune_stale_wrong_votes(
+        self, track_id: int, wrong_num: str, min_keep_clarity: float
+    ) -> None:
+        """Remove weak/blurry votes for an overridden wrong number so it cannot flip back."""
+        votes = self._jersey_votes.get(track_id)
+        if not votes:
+            return
+        filtered = deque(
+            (v for v in votes if not (v[0] == wrong_num and v[3] < min_keep_clarity)),
+            maxlen=self.config.jersey_vote_window,
+        )
+        self._jersey_votes[track_id] = filtered
 
     def _pick_best_candidate(
         self,
@@ -360,15 +383,17 @@ class PlayerTracker:
 
     def _demote_conflicting_track(self, other_tid: int, conflicting_num: str) -> None:
         prev = self._confirmed_jerseys.get(other_tid)
-        o_scores, o_counts = self._compute_jersey_scores(other_tid)
+        o_scores, o_counts, o_clarity = self._compute_jersey_scores(other_tid)
         fallback = self._pick_best_candidate(o_scores, o_counts, excluded={conflicting_num})
         if fallback is not None and o_counts.get(fallback, 0) >= self.config.jersey_min_votes:
             self._confirmed_jerseys[other_tid] = fallback
             self._locked_jerseys[other_tid] = fallback
+            self._best_jersey_clarity[other_tid] = o_clarity.get(fallback, 0.0)
             self.jersey_corrections.append((other_tid, prev, fallback))
         else:
             self._confirmed_jerseys.pop(other_tid, None)
             self._locked_jerseys.pop(other_tid, None)
+            self._best_jersey_clarity.pop(other_tid, None)
             if prev is not None:
                 self.jersey_corrections.append((other_tid, prev, None))
 
@@ -400,6 +425,7 @@ class PlayerTracker:
                 self._appearance[old_cid] = new_desc
         self._confirmed_jerseys.pop(new_cid, None)
         self._locked_jerseys.pop(new_cid, None)
+        self._best_jersey_clarity.pop(new_cid, None)
         self._track_teams.pop(new_cid, None)
         self._locked_teams.pop(new_cid, None)
         self._trajectories.pop(new_cid, None)
@@ -417,25 +443,39 @@ class PlayerTracker:
         confidence: float = 0.0,
         team_id: str = "UNKNOWN",
         bbox_height: float = 85.0,
+        clarity: float = 0.65,
     ) -> Optional[str]:
-        """Record a jersey OCR observation, auto-correcting wrong/partial numbers when better evidence arrives."""
+        """Record a jersey OCR observation, auto-correcting decisively when a clearer view arrives."""
         if team_id != "UNKNOWN":
             self._track_teams[track_id] = team_id
         if jersey_number is None:
             return self._confirmed_jerseys.get(track_id)
 
+        clarity_clamped = float(np.clip(clarity, 0.0, 1.0))
         votes = self._jersey_votes.setdefault(
             track_id, deque(maxlen=self.config.jersey_vote_window)
         )
-        votes.append((jersey_number, float(confidence), float(bbox_height)))
+        votes.append((jersey_number, float(confidence), float(bbox_height), clarity_clamped))
 
-        score_by_num, count_by_num = self._compute_jersey_scores(track_id)
+        score_by_num, count_by_num, max_clarity_by_num = self._compute_jersey_scores(track_id)
         best_num = self._pick_best_candidate(score_by_num, count_by_num)
         if best_num is None:
             return self._confirmed_jerseys.get(track_id)
 
         eff_team = self._track_teams.get(track_id, team_id)
         prev_num = self._confirmed_jerseys.get(track_id)
+        prev_clarity = self._best_jersey_clarity.get(track_id, 0.0)
+
+        # If a brand-new read is MUCH clearer than the old blurred read, allow it to challenge directly
+        if (
+            prev_num is not None
+            and jersey_number != prev_num
+            and clarity_clamped >= 0.70
+            and clarity_clamped >= prev_clarity + 0.22
+            and confidence >= 0.88
+            and len(jersey_number) >= len(prev_num)
+        ):
+            best_num = jersey_number
 
         if eff_team != "UNKNOWN":
             same_team_holders = [
@@ -447,7 +487,7 @@ class PlayerTracker:
             ]
             for otid in same_team_holders:
                 if otid in self._active_track_ids:
-                    o_scores, _ = self._compute_jersey_scores(otid)
+                    o_scores, _, _ = self._compute_jersey_scores(otid)
                     o_score = o_scores.get(best_num, 0.0)
                     my_score = score_by_num[best_num]
                     if (
@@ -465,26 +505,35 @@ class PlayerTracker:
                             if prev_num == best_num:
                                 self._confirmed_jerseys.pop(track_id, None)
                                 self._locked_jerseys.pop(track_id, None)
+                                self._best_jersey_clarity.pop(track_id, None)
                                 self.jersey_corrections.append((track_id, prev_num, None))
                             return self._confirmed_jerseys.get(track_id)
 
+        best_clarity = max_clarity_by_num.get(best_num, clarity_clamped)
         fast_reid = (
             eff_team != "UNKNOWN"
             and (eff_team, best_num) in self._known_team_jerseys
             and score_by_num[best_num] >= 0.65
         )
         has_consensus = count_by_num[best_num] >= self.config.jersey_min_votes or fast_reid
-        is_strong_single = jersey_number == best_num and confidence >= 0.78
+        is_strong_single = (
+            jersey_number == best_num
+            and confidence >= 0.78
+            and clarity_clamped >= 0.55
+        )
 
         if prev_num is None:
             if has_consensus:
                 self._confirmed_jerseys[track_id] = best_num
                 self._locked_jerseys[track_id] = best_num
+                self._best_jersey_clarity[track_id] = best_clarity
                 if eff_team != "UNKNOWN":
                     self._known_team_jerseys.add((eff_team, best_num))
             elif is_strong_single:
                 self._confirmed_jerseys[track_id] = best_num
+                self._best_jersey_clarity[track_id] = best_clarity
         elif best_num == prev_num:
+            self._best_jersey_clarity[track_id] = max(prev_clarity, best_clarity)
             if has_consensus:
                 self._locked_jerseys[track_id] = best_num
                 if eff_team != "UNKNOWN":
@@ -500,6 +549,14 @@ class PlayerTracker:
                     or score_by_num[best_num] >= 0.72
                 )
             )
+            is_clearer_view_correction = (
+                best_clarity >= 0.55
+                and best_clarity >= prev_clarity + 0.15
+                and (
+                    count_by_num[best_num] >= self.config.jersey_min_votes
+                    or (jersey_number == best_num and confidence >= 0.88 and clarity_clamped >= 0.70)
+                )
+            )
             is_tentative_override = (
                 track_id not in self._locked_jerseys
                 and count_by_num[best_num] >= self.config.jersey_min_votes
@@ -508,12 +565,19 @@ class PlayerTracker:
                 count_by_num[best_num] >= self.config.jersey_min_votes
                 and score_by_num[best_num] >= prev_score * self.config.jersey_autocorrect_margin
             )
-            if is_superset_upgrade or is_tentative_override or is_consensus_override:
+            if (
+                is_superset_upgrade
+                or is_clearer_view_correction
+                or is_tentative_override
+                or is_consensus_override
+            ):
                 self._confirmed_jerseys[track_id] = best_num
-                if count_by_num[best_num] >= self.config.jersey_min_votes:
+                self._best_jersey_clarity[track_id] = best_clarity
+                if count_by_num[best_num] >= self.config.jersey_min_votes or is_clearer_view_correction:
                     self._locked_jerseys[track_id] = best_num
                 if eff_team != "UNKNOWN":
                     self._known_team_jerseys.add((eff_team, best_num))
+                self._prune_stale_wrong_votes(track_id, prev_num, min_keep_clarity=best_clarity - 0.05)
                 self.jersey_corrections.append((track_id, prev_num, best_num))
 
         return self._confirmed_jerseys.get(track_id)
